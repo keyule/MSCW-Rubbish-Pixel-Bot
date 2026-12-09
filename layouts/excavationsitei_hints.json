@@ -1,0 +1,39 @@
+{
+ "platforms": {},
+ "moves": [
+  {
+   "a": 30042,
+   "b": 30037,
+   "kind": "drop",
+   "x": 55.9,
+   "verdict": "works"
+  },
+  {
+   "a": 30037,
+   "b": 30009,
+   "kind": "climb",
+   "x": 122.6,
+   "verdict": "works"
+  },
+  {
+   "a": 30009,
+   "b": 30091,
+   "kind": "climb",
+   "x": 121.2,
+   "verdict": "works"
+  },
+  {
+   "a": 30091,
+   "b": 30058,
+   "kind": "walk",
+   "x": 93.3,
+   "verdict": "works"
+  }
+ ],
+ "ropes": [
+  {
+   "x": 60.2,
+   "verdict": "dead"
+  }
+ ]
+}

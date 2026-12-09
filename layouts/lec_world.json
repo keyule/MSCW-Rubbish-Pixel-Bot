@@ -1,0 +1,21 @@
+{
+ "next_id": 1,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 0,
+   "x0": 130.0,
+   "x1": 136.5,
+   "level": 52.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "stood",
+   "yield_t": 2.609758569467688,
+   "yield_k": 0.9977630757017778,
+   "mob_seen": 1
+  }
+ ],
+ "edges": []
+}

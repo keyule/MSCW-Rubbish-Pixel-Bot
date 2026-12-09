@@ -1,0 +1,610 @@
+{
+ "next_id": 10182,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 10019,
+   "x0": 48.6,
+   "x1": 143.4,
+   "level": 79.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 12
+  },
+  {
+   "id": 10022,
+   "x0": 127.8,
+   "x1": 140.2,
+   "level": 75.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 9
+  },
+  {
+   "id": 10023,
+   "x0": 131.1,
+   "x1": 138.0,
+   "level": 72.31,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 6
+  },
+  {
+   "id": 10024,
+   "x0": 54.4,
+   "x1": 60.7,
+   "level": 75.74,
+   "profile": [
+    [
+     54.4,
+     75.81
+    ],
+    [
+     55.1,
+     75.69
+    ],
+    [
+     56.0,
+     75.62
+    ],
+    [
+     56.3,
+     75.81
+    ],
+    [
+     56.8,
+     75.75
+    ],
+    [
+     58.4,
+     75.75
+    ],
+    [
+     58.9,
+     75.81
+    ],
+    [
+     59.3,
+     75.62
+    ],
+    [
+     60.2,
+     75.56
+    ],
+    [
+     60.7,
+     76.0
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 16
+  },
+  {
+   "id": 10048,
+   "x0": 54.2,
+   "x1": 137.8,
+   "level": 64.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 13
+  },
+  {
+   "id": 10051,
+   "x0": 122.6,
+   "x1": 135.1,
+   "level": 60.62,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 1
+  },
+  {
+   "id": 10052,
+   "x0": 125.9,
+   "x1": 132.9,
+   "level": 57.19,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10053,
+   "x0": 59.2,
+   "x1": 65.4,
+   "level": 60.81,
+   "profile": [
+    [
+     59.2,
+     60.88
+    ],
+    [
+     59.9,
+     60.75
+    ],
+    [
+     60.8,
+     60.69
+    ],
+    [
+     61.1,
+     60.88
+    ],
+    [
+     61.6,
+     60.81
+    ],
+    [
+     63.1,
+     60.81
+    ],
+    [
+     63.6,
+     60.88
+    ],
+    [
+     64.1,
+     60.69
+    ],
+    [
+     64.9,
+     60.62
+    ],
+    [
+     65.4,
+     61.06
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 8
+  },
+  {
+   "id": 10076,
+   "x0": 59.8,
+   "x1": 132.2,
+   "level": 49.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 9
+  },
+  {
+   "id": 10079,
+   "x0": 116.4,
+   "x1": 128.8,
+   "level": 45.56,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10080,
+   "x0": 119.7,
+   "x1": 126.6,
+   "level": 42.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10081,
+   "x0": 64.2,
+   "x1": 70.4,
+   "level": 45.62,
+   "profile": [
+    [
+     64.2,
+     45.69
+    ],
+    [
+     64.9,
+     45.56
+    ],
+    [
+     65.8,
+     45.5
+    ],
+    [
+     66.1,
+     45.69
+    ],
+    [
+     66.6,
+     45.62
+    ],
+    [
+     68.1,
+     45.62
+    ],
+    [
+     68.6,
+     45.69
+    ],
+    [
+     69.1,
+     45.5
+    ],
+    [
+     69.9,
+     45.44
+    ],
+    [
+     70.4,
+     45.88
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 2
+  },
+  {
+   "id": 10093,
+   "x0": 48.6,
+   "x1": 59.1,
+   "level": 57.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10098,
+   "x0": 54.2,
+   "x1": 64.7,
+   "level": 42.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10101,
+   "x0": 42.9,
+   "x1": 53.4,
+   "level": 72.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 1
+  },
+  {
+   "id": 10110,
+   "x0": 42.9,
+   "x1": 53.4,
+   "level": 68.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 1
+  },
+  {
+   "id": 10140,
+   "x0": 26.1,
+   "x1": 165.9,
+   "level": 98.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 9
+  },
+  {
+   "id": 10152,
+   "x0": 131.4,
+   "x1": 143.9,
+   "level": 94.44,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 4
+  },
+  {
+   "id": 10153,
+   "x0": 134.8,
+   "x1": 141.7,
+   "level": 91.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 2
+  },
+  {
+   "id": 10154,
+   "x0": 121.5,
+   "x1": 134.2,
+   "level": 87.53,
+   "profile": [
+    [
+     121.5,
+     87.81
+    ],
+    [
+     122.4,
+     87.81
+    ],
+    [
+     122.8,
+     87.38
+    ],
+    [
+     125.9,
+     87.38
+    ],
+    [
+     126.2,
+     87.38
+    ],
+    [
+     126.6,
+     87.44
+    ],
+    [
+     128.9,
+     87.38
+    ],
+    [
+     129.3,
+     87.25
+    ],
+    [
+     129.6,
+     87.38
+    ],
+    [
+     132.7,
+     87.44
+    ],
+    [
+     133.0,
+     87.81
+    ],
+    [
+     134.2,
+     87.94
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 1
+  },
+  {
+   "id": 10165,
+   "x0": 49.8,
+   "x1": 56.1,
+   "level": 94.43,
+   "profile": [
+    [
+     49.8,
+     94.5
+    ],
+    [
+     50.5,
+     94.38
+    ],
+    [
+     51.4,
+     94.31
+    ],
+    [
+     51.7,
+     94.5
+    ],
+    [
+     52.2,
+     94.44
+    ],
+    [
+     53.8,
+     94.44
+    ],
+    [
+     54.2,
+     94.5
+    ],
+    [
+     54.7,
+     94.31
+    ],
+    [
+     55.6,
+     94.25
+    ],
+    [
+     56.1,
+     94.69
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 2
+  },
+  {
+   "id": 10178,
+   "x0": 48.6,
+   "x1": 59.1,
+   "level": 53.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 1
+  },
+  {
+   "id": 10181,
+   "x0": 110.4,
+   "x1": 120.9,
+   "level": 16.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": [
+  {
+   "a": 10140,
+   "b": 10019,
+   "kind": "climb",
+   "x": 98.8,
+   "ok": 4,
+   "fail": 0
+  },
+  {
+   "a": 10165,
+   "b": 10019,
+   "kind": "climb",
+   "x": 52.2,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10019,
+   "b": 10048,
+   "kind": "climb",
+   "x": 77.6,
+   "ok": 5,
+   "fail": 0
+  },
+  {
+   "a": 10048,
+   "b": 10051,
+   "kind": "leap_right_run",
+   "x": 125.5,
+   "ok": 4,
+   "fail": 0
+  },
+  {
+   "a": 10051,
+   "b": 10052,
+   "kind": "jump_up",
+   "x": 129.4,
+   "ok": 4,
+   "fail": 0
+  },
+  {
+   "a": 10052,
+   "b": 10076,
+   "kind": "climb",
+   "x": 129.0,
+   "ok": 2,
+   "fail": 0
+  },
+  {
+   "a": 10052,
+   "b": 10022,
+   "kind": "climb",
+   "x": 129.0,
+   "ok": 2,
+   "fail": 0
+  },
+  {
+   "a": 10022,
+   "b": 10019,
+   "kind": "leap_left_run",
+   "x": 130.1,
+   "ok": 2,
+   "fail": 0
+  },
+  {
+   "a": 10076,
+   "b": 10079,
+   "kind": "leap_right_run",
+   "x": 119.1,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10076,
+   "b": 10079,
+   "kind": "jump_up",
+   "x": 122.6,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10048,
+   "b": 10019,
+   "kind": "drop",
+   "x": 96.2,
+   "ok": 2,
+   "fail": 0
+  },
+  {
+   "a": 10019,
+   "b": 10140,
+   "kind": "drop",
+   "x": 95.1,
+   "ok": 1,
+   "fail": 0
+  }
+ ]
+}

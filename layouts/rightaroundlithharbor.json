@@ -1,0 +1,28 @@
+{
+ "scale": 15.9,
+ "dot_offset": 7.0,
+ "climbables": [
+  {
+   "seen": false,
+   "x": 88.2,
+   "bottom": 33.5,
+   "top": 24.9,
+   "reach": 0.1,
+   "top_known": true,
+   "verified": true,
+   "wz": true,
+   "ladder": false,
+   "top_exit": true,
+   "rope_top": 25.0,
+   "rope_bottom": 33.4,
+   "dead": false,
+   "tries": 0
+  }
+ ],
+ "dead_ends": [],
+ "bad_moves": [],
+ "minimap_size": [
+  206,
+  63
+ ]
+}

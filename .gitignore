@@ -1,0 +1,45 @@
+# --- private: never commit -------------------------------------------------
+# your keys, characters and Discord webhook (the app makes a fresh one)
+settings.json
+# run logs: other players' names, screenshots
+logs/
+recordings/
+.claude/
+# your character names
+templates/nametag*.png
+templates/chair_*.png
+templates/last_character.txt
+templates/_bad_chairs/
+
+# --- game assets: extract them from your own game install --------------------
+# python wzmaps.py export
+layouts/wz/
+# python wz_sprites.py / python wz_items.py
+templates/wz_sprites/
+templates/wz_items/
+templates/sprites/
+templates/perion/
+
+# --- training data and old models (big); only the current model is kept ------
+dataset*/
+runs/*
+!runs/detect/
+runs/detect/*
+!runs/detect/runs/
+runs/detect/runs/*
+!runs/detect/runs/maple13a/
+runs/detect/runs/maple13a/*
+!runs/detect/runs/maple13a/weights/
+runs/detect/runs/maple13a/weights/*
+!runs/detect/runs/maple13a/weights/best.pt
+*.log
+yolo11n.pt
+
+# --- backups of learned maps ------------------------------------------------------
+layouts/_*/
+layouts/map_ids.json
+
+# --- Python -----------------------------------------------------------------------
+__pycache__/
+.venv*/
+*.pyc

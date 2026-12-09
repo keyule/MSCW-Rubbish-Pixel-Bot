@@ -1,0 +1,8 @@
+ultralytics
+opencv-python
+numpy
+mss
+rapidocr-onnxruntime
+interception-python
+pillow
+requests

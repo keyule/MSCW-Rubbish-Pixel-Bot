@@ -1,0 +1,496 @@
+{
+ "next_id": 10182,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 10019,
+   "x0": 27.1,
+   "x1": 121.9,
+   "level": 79.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10022,
+   "x0": 106.2,
+   "x1": 118.7,
+   "level": 75.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10023,
+   "x0": 109.6,
+   "x1": 116.5,
+   "level": 72.31,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10024,
+   "x0": 32.9,
+   "x1": 39.2,
+   "level": 75.74,
+   "profile": [
+    [
+     32.9,
+     75.81
+    ],
+    [
+     33.6,
+     75.69
+    ],
+    [
+     34.5,
+     75.62
+    ],
+    [
+     34.8,
+     75.81
+    ],
+    [
+     35.3,
+     75.75
+    ],
+    [
+     36.9,
+     75.75
+    ],
+    [
+     37.4,
+     75.81
+    ],
+    [
+     37.8,
+     75.62
+    ],
+    [
+     38.7,
+     75.56
+    ],
+    [
+     39.2,
+     76.0
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10048,
+   "x0": 32.7,
+   "x1": 116.3,
+   "level": 64.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10051,
+   "x0": 101.1,
+   "x1": 113.6,
+   "level": 60.62,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10052,
+   "x0": 104.4,
+   "x1": 111.4,
+   "level": 57.19,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10053,
+   "x0": 37.7,
+   "x1": 43.9,
+   "level": 60.81,
+   "profile": [
+    [
+     37.7,
+     60.88
+    ],
+    [
+     38.4,
+     60.75
+    ],
+    [
+     39.2,
+     60.69
+    ],
+    [
+     39.6,
+     60.88
+    ],
+    [
+     40.1,
+     60.81
+    ],
+    [
+     41.6,
+     60.81
+    ],
+    [
+     42.1,
+     60.88
+    ],
+    [
+     42.6,
+     60.69
+    ],
+    [
+     43.4,
+     60.62
+    ],
+    [
+     43.9,
+     61.06
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10076,
+   "x0": 38.3,
+   "x1": 110.7,
+   "level": 49.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10079,
+   "x0": 94.9,
+   "x1": 107.3,
+   "level": 45.56,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10080,
+   "x0": 98.2,
+   "x1": 105.1,
+   "level": 42.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10081,
+   "x0": 42.7,
+   "x1": 48.9,
+   "level": 45.62,
+   "profile": [
+    [
+     42.7,
+     45.69
+    ],
+    [
+     43.4,
+     45.56
+    ],
+    [
+     44.2,
+     45.5
+    ],
+    [
+     44.6,
+     45.69
+    ],
+    [
+     45.1,
+     45.62
+    ],
+    [
+     46.6,
+     45.62
+    ],
+    [
+     47.1,
+     45.69
+    ],
+    [
+     47.6,
+     45.5
+    ],
+    [
+     48.4,
+     45.44
+    ],
+    [
+     48.9,
+     45.88
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10093,
+   "x0": 27.1,
+   "x1": 37.6,
+   "level": 57.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10098,
+   "x0": 32.7,
+   "x1": 43.2,
+   "level": 42.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10101,
+   "x0": 21.4,
+   "x1": 31.9,
+   "level": 72.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10110,
+   "x0": 21.4,
+   "x1": 31.9,
+   "level": 68.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10140,
+   "x0": 4.6,
+   "x1": 144.4,
+   "level": 98.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10152,
+   "x0": 109.9,
+   "x1": 122.4,
+   "level": 94.44,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10153,
+   "x0": 113.2,
+   "x1": 120.2,
+   "level": 91.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10154,
+   "x0": 100.0,
+   "x1": 112.7,
+   "level": 87.53,
+   "profile": [
+    [
+     100.0,
+     87.81
+    ],
+    [
+     100.9,
+     87.81
+    ],
+    [
+     101.3,
+     87.38
+    ],
+    [
+     104.4,
+     87.38
+    ],
+    [
+     104.7,
+     87.38
+    ],
+    [
+     105.1,
+     87.44
+    ],
+    [
+     107.4,
+     87.38
+    ],
+    [
+     107.8,
+     87.25
+    ],
+    [
+     108.1,
+     87.38
+    ],
+    [
+     111.2,
+     87.44
+    ],
+    [
+     111.5,
+     87.81
+    ],
+    [
+     112.7,
+     87.94
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10165,
+   "x0": 28.3,
+   "x1": 34.6,
+   "level": 94.43,
+   "profile": [
+    [
+     28.3,
+     94.5
+    ],
+    [
+     29.0,
+     94.38
+    ],
+    [
+     29.9,
+     94.31
+    ],
+    [
+     30.2,
+     94.5
+    ],
+    [
+     30.7,
+     94.44
+    ],
+    [
+     32.2,
+     94.44
+    ],
+    [
+     32.8,
+     94.5
+    ],
+    [
+     33.2,
+     94.31
+    ],
+    [
+     34.1,
+     94.25
+    ],
+    [
+     34.6,
+     94.69
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10178,
+   "x0": 27.1,
+   "x1": 37.6,
+   "level": 53.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10181,
+   "x0": 88.9,
+   "x1": 99.4,
+   "level": 16.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": []
+}

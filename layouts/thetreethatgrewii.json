@@ -1,0 +1,76 @@
+{
+ "scale": 15.9,
+ "dot_offset": null,
+ "climbables": [
+  {
+   "seen": false,
+   "x": 84.3,
+   "bottom": 123.5,
+   "top": 111.5,
+   "reach": 2.9,
+   "top_known": true,
+   "verified": true,
+   "wz": true,
+   "ladder": true,
+   "top_exit": true,
+   "rope_top": 111.6,
+   "rope_bottom": 120.6,
+   "dead": false,
+   "tries": 0
+  },
+  {
+   "seen": false,
+   "x": 84.7,
+   "bottom": 48.5,
+   "top": 36.2,
+   "reach": 3.2,
+   "top_known": true,
+   "verified": true,
+   "wz": true,
+   "ladder": true,
+   "top_exit": true,
+   "rope_top": 36.3,
+   "rope_bottom": 45.4,
+   "dead": false,
+   "tries": 0
+  },
+  {
+   "seen": false,
+   "x": 84.5,
+   "bottom": 73.1,
+   "top": 61.1,
+   "reach": 3.0,
+   "top_known": true,
+   "verified": true,
+   "wz": true,
+   "ladder": true,
+   "top_exit": true,
+   "rope_top": 61.2,
+   "rope_bottom": 70.1,
+   "dead": false,
+   "tries": 0
+  },
+  {
+   "seen": false,
+   "x": 84.8,
+   "bottom": 98.5,
+   "top": 87.0,
+   "reach": 2.3,
+   "top_known": true,
+   "verified": true,
+   "wz": true,
+   "ladder": true,
+   "top_exit": true,
+   "rope_top": 87.1,
+   "rope_bottom": 96.2,
+   "dead": false,
+   "tries": 0
+  }
+ ],
+ "dead_ends": [],
+ "bad_moves": [],
+ "minimap_size": [
+  166,
+  112
+ ]
+}

@@ -1,0 +1,355 @@
+{
+ "next_id": 20159,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 14,
+   "x0": 66.9,
+   "x1": 89.4,
+   "level": 34.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 4
+  },
+  {
+   "id": 23,
+   "x0": 89.4,
+   "x1": 95.0,
+   "level": 31.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 26,
+   "x0": 95.0,
+   "x1": 150.5,
+   "level": 24.94,
+   "profile": [
+    [
+     95.0,
+     27.25
+    ],
+    [
+     99.9,
+     27.25
+    ],
+    [
+     103.1,
+     27.25
+    ],
+    [
+     108.7,
+     27.25
+    ],
+    [
+     114.3,
+     27.25
+    ],
+    [
+     119.9,
+     23.5
+    ],
+    [
+     125.6,
+     23.5
+    ],
+    [
+     131.2,
+     23.5
+    ],
+    [
+     136.8,
+     23.5
+    ],
+    [
+     142.4,
+     23.5
+    ],
+    [
+     145.6,
+     23.5
+    ],
+    [
+     148.1,
+     23.5
+    ],
+    [
+     150.5,
+     23.5
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 2
+  },
+  {
+   "id": 48,
+   "x0": 156.1,
+   "x1": 240.5,
+   "level": 32.25,
+   "profile": [
+    [
+     156.1,
+     38.5
+    ],
+    [
+     159.3,
+     38.5
+    ],
+    [
+     164.9,
+     38.5
+    ],
+    [
+     170.6,
+     38.5
+    ],
+    [
+     176.2,
+     38.5
+    ],
+    [
+     181.8,
+     38.5
+    ],
+    [
+     187.4,
+     38.5
+    ],
+    [
+     193.1,
+     34.75
+    ],
+    [
+     198.7,
+     31.0
+    ],
+    [
+     204.3,
+     27.25
+    ],
+    [
+     209.9,
+     27.25
+    ],
+    [
+     215.6,
+     27.25
+    ],
+    [
+     221.2,
+     27.25
+    ],
+    [
+     226.8,
+     27.25
+    ],
+    [
+     232.4,
+     27.25
+    ],
+    [
+     235.6,
+     27.25
+    ],
+    [
+     238.1,
+     27.25
+    ],
+    [
+     240.5,
+     27.25
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 2
+  },
+  {
+   "id": 52,
+   "x0": 150.5,
+   "x1": 156.1,
+   "level": 31.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 66,
+   "x0": 156.9,
+   "x1": 167.4,
+   "level": 19.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 70,
+   "x0": 151.2,
+   "x1": 161.8,
+   "level": 16.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 76,
+   "x0": 145.6,
+   "x1": 156.1,
+   "level": 19.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20096,
+   "x0": 54.9,
+   "x1": 240.5,
+   "level": 49.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 6,
+   "hurt": 14
+  },
+  {
+   "id": 20100,
+   "x0": 49.2,
+   "x1": 54.9,
+   "level": 46.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20110,
+   "x0": -0.6,
+   "x1": 49.2,
+   "level": 42.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "mob_seen": 5,
+   "hurt": 34
+  },
+  {
+   "id": 20146,
+   "x0": 123.1,
+   "x1": 133.6,
+   "level": 34.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "hurt": 2
+  },
+  {
+   "id": 20154,
+   "x0": 38.8,
+   "x1": 54.9,
+   "level": 31.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true,
+   "hurt": 1
+  },
+  {
+   "id": 20158,
+   "x0": 201.9,
+   "x1": 212.4,
+   "level": 34.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10162,
+   "x0": 43.9,
+   "x1": 46.1,
+   "level": 27.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": [
+  {
+   "a": 48,
+   "b": 20096,
+   "kind": "drop",
+   "x": 198.1,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 20096,
+   "b": 20146,
+   "kind": "climb",
+   "x": 125.7,
+   "ok": 3,
+   "fail": 0
+  },
+  {
+   "a": 20110,
+   "b": 20154,
+   "kind": "climb",
+   "x": 43.2,
+   "ok": 3,
+   "fail": 0
+  },
+  {
+   "a": 20154,
+   "b": 20096,
+   "kind": "leap_right_run",
+   "x": 52.6,
+   "ok": 3,
+   "fail": 0
+  }
+ ]
+}

@@ -1,0 +1,148 @@
+{
+ "next_id": 10092,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 2,
+   "x0": 85.4,
+   "x1": 91.1,
+   "level": 19.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 4,
+   "x0": 79.8,
+   "x1": 85.4,
+   "level": 23.5,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 13,
+   "x0": 91.1,
+   "x1": 157.8,
+   "level": 16.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 29,
+   "x0": 157.8,
+   "x1": 163.4,
+   "level": 19.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10048,
+   "x0": 105.1,
+   "x1": 143.8,
+   "level": 29.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10049,
+   "x0": 93.1,
+   "x1": 105.1,
+   "level": 32.88,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10071,
+   "x0": 43.2,
+   "x1": 93.1,
+   "level": 29.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10082,
+   "x0": 155.8,
+   "x1": 188.8,
+   "level": 29.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10091,
+   "x0": 143.8,
+   "x1": 155.8,
+   "level": 32.88,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": [
+  {
+   "a": 13,
+   "b": 29,
+   "kind": "drop",
+   "x": 156.8,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10082,
+   "b": 10091,
+   "kind": "walk",
+   "x": 153.3,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10091,
+   "b": 10048,
+   "kind": "jump_left",
+   "x": 143.8,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10048,
+   "b": 10049,
+   "kind": "walk",
+   "x": 102.6,
+   "ok": 1,
+   "fail": 0
+  }
+ ]
+}

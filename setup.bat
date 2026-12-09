@@ -7,8 +7,8 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements.txt || (echo Package install failed - see the message above. & pause & exit /b 1)
 if exist "..\Data\Map" (
     echo Reading map data from ..\Data ...
-    python wzmaps.py export
-    python wz_items.py
+    python bot\wzmaps.py export
+    python bot\wz_items.py
 ) else (
     echo.
     echo No game Data folder found next to this folder - see README step 4.

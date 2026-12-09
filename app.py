@@ -27,6 +27,7 @@ from tkinter import ttk, scrolledtext, messagebox
 import cv2
 from PIL import Image, ImageDraw, ImageTk
 
+sys.path.insert(0, str(Path(__file__).resolve().parent / "bot"))   # the bot's modules
 from capture import grab
 
 ROOT = Path(__file__).parent
@@ -1635,7 +1636,7 @@ class App:
     # ---------------------------------------------------------------- learned map tab
     def poll_map(self):
         try:
-            import ui
+            import maphints as ui
             self.map_state = ui.state()
             self.draw_map()
             self.refresh_mobs_tab((self.map_state.get("live") or {}).get("wz_id"))
@@ -1863,7 +1864,7 @@ class App:
             self.fill_travel_list()
             self.draw_travel()
         except Exception as e:
-            self.lbl_travel.configure(text=f"map data not available: {e}\n(run: python wzmaps.py export)")
+            self.lbl_travel.configure(text=f"map data not available: {e}\n(run: python bot/wzmaps.py export)")
 
     # ---- the hunting plan (Start follows it) ---------------------------------------------
     def plan_save(self):
@@ -2147,7 +2148,7 @@ class App:
         self.map_panel()
 
     def hint(self, h):
-        import ui
+        import maphints as ui
         try:
             ui.add_hint(h)
             print(f"[app] map hint saved: {h}")

@@ -159,11 +159,27 @@ One tick of `Hunter.tick()` (`hunt.py`):
 5. **Look after itself** - potions, buffs/pet timers, resting, and `watch.py` / `alert.py` for
    death, other players, runes and pop-ups.
 
-### Main files
+### Folders
+
+| folder | what's in it |
+|---|---|
+| (main folder) | `app.py` (run this), `setup.bat`, `start.bat`, `requirements.txt`, your `settings.json` |
+| `bot/` | everything the bot runs on - the files below |
+| `training/` | building datasets, labelling and training the detector |
+| `tools/` | small extras the bot doesn't use (`mouse.py`) |
+| `layouts/` | what the bot knows per map (learned moves, your corrections, kill tallies) and `layouts/wz/`, the map data read from the game |
+| `templates/` | small pictures the bot matches (damage digits, rope) and pictures read from the game |
+| `runs/detect/runs/` | trained detector models (`maple13a` is the one in use) |
+| `logs/`, `recordings/` | run logs and video clips (not uploaded) |
+
+Scripts in `bot/` and `training/` are run from the main folder, e.g. `python bot/wzmaps.py export`
+or `python training/train.py`.
+
+### Main files (in `bot/`)
 
 | file | what it does |
 |---|---|
-| `app.py` | the Mesos Watch window (Tk), settings, hotkeys, starts the `Hunter`. `python app.py --minutes=N` runs without a window. |
+| `../app.py` | the Mesos Watch window (Tk), settings, hotkeys, starts the `Hunter`. `python app.py --minutes=N` runs without a window. |
 | `hunt.py` | the hunting loop: targets, attacks, kill counting, looting, potions, timers, resting, unsticking. |
 | `explore.py` | moving around the map: rotation modes, floor sweeps, executing moves (walk, jump, climb, drop...). |
 | `worldmap.py` | the map graph: floors, moves that worked/failed, route planning. |
@@ -178,17 +194,17 @@ One tick of `Hunter.tick()` (`hunt.py`):
 | `floorpick.py` | data for the Rotation tab's floor picker. |
 | `travel.py` | walking between maps through portals. |
 | `watch.py`, `alert.py` | safety checks, sound and Discord alerts. |
-| `ui.py` | a web version of the map editor (`python ui.py`, then <http://localhost:8765>). |
+| `maphints.py` | what the Map tab reads and writes: the bot's current map, learned floors and your corrections. |
 
 ### Extending it
 
 - **Another class** - `PROFILES` in `app.py` and `profiles` in the settings: skill key, when to
-  use it (MP), chair. Attack reach per weapon is in `weapon_reach.py`.
+  use it (MP), chair. Attack reach per weapon is in `bot/weapon_reach.py`.
 - **A new map** - nothing to do if the game data was read: the layout comes from `layouts/wz/`.
   Hunting quality depends on the detector knowing that map's monsters (see training).
 - **Moves the bot gets wrong** - mark a rope or move as dead/works in the Map tab; corrections
   go to `layouts/<map>_hints.json` and the running bot picks them up.
-- **Tuning** - constants are at the top of `hunt.py` and `explore.py`, each with a comment on
+- **Tuning** - constants are at the top of `bot/hunt.py` and `bot/explore.py`, each with a comment on
   why it has that value.
 - **Debugging a run** - read the newest `logs/hunt_*.log` (`stats:` at the end); `logs/live_map.png`
   shows the map the bot believes in.
@@ -202,14 +218,14 @@ it was trained on (Victoria Island areas around Henesys, Kerning City, Perion, E
 maps or monsters it needs more training. You need the game's `Data` folder (step 4).
 
 1. **Collect frames** - hunt on the new map; the bot saves frames it was unsure about to
-   `dataset_raw/review/`. `python grab_frames.py` saves frames while you play yourself.
+   `dataset_raw/review/`. `python training/grab_frames.py` saves frames while you play yourself.
 2. **Label them** - open the **Learn** tab: each frame shows the model's boxes. *Correct* if
    they're right, otherwise delete wrong boxes, drag new ones, pick the class, *Save*.
-   (`python label_tool.py` is the older full labelling tool.)
-3. **Monster pictures from the game** - `python wz_sprites.py` cuts every monster's animation
-   frames out of the game data; `build_dataset*.py` paste them onto real frames to make more
+   (`python training/label_tool.py` is the older full labelling tool.)
+3. **Monster pictures from the game** - `python bot/wz_sprites.py` cuts every monster's animation
+   frames out of the game data; `training/build_dataset*.py` paste them onto real frames to make more
    training data (`build_dataset12.py` is the latest and shows how).
-4. **Train** - `python train.py 60 --from runs/detect/runs/maple13a/weights/best.pt --data <dataset yaml> --name maple14`
+4. **Train** - `python training/train.py 60 --from runs/detect/runs/maple13a/weights/best.pt --data <dataset yaml> --name maple14`
    (CPU works but takes hours; with an AMD/NVIDIA GPU use a GPU build of PyTorch and add
    `--device 0`). Scripts that train must keep the `if __name__ == "__main__":` guard on Windows.
 5. **Use it** - pick the new model in Settings (*Model*).

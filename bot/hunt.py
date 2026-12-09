@@ -2690,8 +2690,9 @@ def mob_height(name):
 def newest_models(runs):
     """Trained model folders, newest version first (maple5, maple4, ..., maple)."""
     import re
-    found = [p.name for p in runs.glob("maple*") if re.fullmatch(r"maple\d*", p.name)]
-    return sorted(found, key=lambda n: int(n[5:] or 1), reverse=True)
+    found = [p.name for p in runs.glob("maple*") if re.fullmatch(r"maple\d*[a-z]?", p.name)]
+    # (maple13a: a variant of 13 - counts as newer than maple13)
+    return sorted(found, key=lambda n: (int(re.sub(r"\D", "", n) or 1), n), reverse=True)
 
 
 def pick_weights(runs, model=None):

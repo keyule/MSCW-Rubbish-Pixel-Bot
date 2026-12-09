@@ -13,8 +13,9 @@ while the game runs. It:
 - knows every map's exact layout from the game's own data files (read once from disk),
 - hunts across a whole map (or only the floors you pick), loots, climbs ropes, drinks potions,
   re-casts buffs and feeds the pet on timers,
-- stops and calls you (sound + optional Discord message) when a human is needed - it does
-  **not** solve lie detectors or event pop-ups.
+- stops and calls you (sound + optional Discord message) when an event pop-up appears or the
+  game closes - it does **not** solve lie detectors or event pop-ups. If the character dies, it
+  stops.
 
 > **Warning.** Bots are against MapleStory's terms of service. Using one can get your account
 > banned. Use it at your own risk.
@@ -122,7 +123,8 @@ time.
 ### Discord alerts (optional)
 
 Paste a Discord webhook URL as `"discord_webhook"` in `settings.json` (made the first time you
-save). The bot sends a message with a screenshot when it dies, gets stuck, or a pop-up needs you.
+save). The bot sends a message with a screenshot when an event pop-up appears or the game
+window closes.
 **The webhook is a secret: never share `settings.json`.**
 
 ### When something goes wrong
@@ -156,8 +158,8 @@ One tick of `Hunter.tick()` (`hunt.py`):
 3. **Loot** - walk to drops on our floor and sweep kill spots, checking for monsters all the way.
 4. **Move** - nothing to fight here: `explore.py` picks the next floor (rotation mode) and plans
    a route over the map graph (`worldmap.py`), with jumps simulated against the real walls.
-5. **Look after itself** - potions, buffs/pet timers, resting, and `watch.py` / `alert.py` for
-   death, other players, runes and pop-ups.
+5. **Look after itself** - potions, buffs/pet timers, resting; `watch.py` notices death, other
+   players and runes, and `alert.py` sounds the alarm for event pop-ups.
 
 ### Folders
 

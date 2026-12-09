@@ -4,6 +4,9 @@ settings.json
 # run logs: other players' names, screenshots
 logs/
 recordings/
+# video clips anywhere
+*.mp4
+*.avi
 .claude/
 # your character names
 templates/nametag*.png

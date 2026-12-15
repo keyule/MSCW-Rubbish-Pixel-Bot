@@ -105,11 +105,15 @@ MOB_COLOURS = {"snail": "#7cd67c", "blue_snail": BLUE, "red_snail": RED, "shroom
                "green_mushroom": "#7fbf6a"}
 
 
-def load_settings():
-    try:
-        s = json.loads(SETTINGS.read_text())
-    except (OSError, ValueError):
-        s = {}
+# Named profiles: each one is a complete set of settings (keys, buffs, rotation, maps...).
+# settings.json keeps the active profile's settings at the top level - what the bot and its
+# helpers (alert.py, travel.py, tools/sim_stay.py) read - plus every profile under
+# "_profiles" and the active one's name under "_active".
+PROFILE_STORE = {}            # name -> settings dict
+ACTIVE_PROFILE = None
+
+
+def _with_defaults(s):
     out = json.loads(json.dumps(DEFAULTS))
     for k, v in s.items():
         if isinstance(v, dict) and isinstance(out.get(k), dict):
@@ -117,6 +121,68 @@ def load_settings():
         else:
             out[k] = v
     return out
+
+
+def _plain(s):
+    return {k: v for k, v in s.items() if k not in ("_profiles", "_active")}
+
+
+def load_settings():
+    """The active profile's settings (DEFAULTS filled in). Settings from before named profiles
+    become one profile, named after the class they were set up for."""
+    global PROFILE_STORE, ACTIVE_PROFILE
+    try:
+        raw = json.loads(SETTINGS.read_text())
+    except (OSError, ValueError):
+        raw = {}
+    store = raw.get("_profiles") if isinstance(raw.get("_profiles"), dict) else {}
+    active = raw.get("_active")
+    flat = _plain(raw)
+    if not store:
+        active = (flat.get("profile") or "swordsman").capitalize()
+        store = {active: flat}
+    elif active not in store:
+        active = next(iter(store))
+        flat = store[active]
+    PROFILE_STORE = {n: _plain(v) for n, v in store.items()}
+    PROFILE_STORE[active] = flat          # (the top level is the live copy of the active one)
+    ACTIVE_PROFILE = active
+    if "_profiles" not in raw and raw:
+        try:
+            write_settings(flat)              # older settings: saved as the first profile now
+        except OSError:
+            pass
+    return _with_defaults(flat)
+
+
+def write_settings(s):
+    """Save the active profile's settings `s` (and keep every other profile)."""
+    PROFILE_STORE[ACTIVE_PROFILE] = json.loads(json.dumps(_plain(s)))
+    out = dict(_plain(s))
+    out["_active"] = ACTIVE_PROFILE
+    out["_profiles"] = PROFILE_STORE
+    tmp = SETTINGS.with_suffix(".tmp")
+    tmp.write_text(json.dumps(out, indent=1))
+    tmp.replace(SETTINGS)                     # (never a half-written settings file)
+
+
+def profile_names():
+    return sorted(PROFILE_STORE, key=str.lower)
+
+
+def use_profile(name):
+    """Make `name` the active profile; its settings (DEFAULTS filled in)."""
+    global ACTIVE_PROFILE
+    ACTIVE_PROFILE = name
+    s = _with_defaults(PROFILE_STORE[name])
+    write_settings(s)
+    return s
+
+
+def find_profile(name):
+    """The profile called `name` (case ignored), or None."""
+    want = (name or "").strip().lower()
+    return next((n for n in PROFILE_STORE if n.lower() == want), None)
 
 
 PROFILES = ("swordsman", "mage")
@@ -403,6 +469,19 @@ class App:
         st.configure("Small.TButton", padding=(3, 0), font=("Segoe UI", 7))
 
     def build(self):
+        pbar = ttk.Frame(self.root, style="Panel.TFrame", padding=(6, 3))
+        pbar.pack(fill="x")
+        ttk.Label(pbar, text="PROFILE", style="Head.TLabel").pack(side="left")
+        self.v_named = tk.StringVar(value=ACTIVE_PROFILE)
+        self.cb_named = ttk.Combobox(pbar, textvariable=self.v_named, state="readonly",
+                                     values=profile_names(), width=22)
+        self.cb_named.pack(side="left", padx=(6, 4))
+        self.cb_named.bind("<<ComboboxSelected>>", lambda e: self.pick_profile(self.v_named.get()))
+        Tip(self.cb_named, "Each profile keeps all its own settings: keys, buffs, potions, rotation, "
+                           "maps, monsters. Switching saves the current one first.")
+        for text, cmd in (("New", self.new_profile), ("Rename", self.rename_profile),
+                          ("Delete", self.delete_profile)):
+            ttk.Button(pbar, text=text, style="Small.TButton", command=cmd, width=7).pack(side="left", padx=1)
         top = ttk.Frame(self.root, padding=(6, 4))
         top.pack(fill="x")
         self.btn_start = ttk.Button(top, text="Start", style="Go.TButton", command=self.toggle, width=6)
@@ -581,7 +660,7 @@ class App:
             hits.pop(key, None)                    # (the default)
         else:
             hits[key] = int(choice)
-        SETTINGS.write_text(json.dumps(self.s, indent=1))
+        write_settings(self.s)
         if self.hunter is not None:
             self.hunter.mob_hits = dict(hits)
         print(f"[app] {name}: hit {choice.lower()}{' times' if choice.isdigit() else ''} in a row")
@@ -593,7 +672,7 @@ class App:
             rules.pop(key, None)                   # (the default)
         else:
             rules[key] = rule
-        SETTINGS.write_text(json.dumps(self.s, indent=1))
+        write_settings(self.s)
         if self.hunter is not None:
             self.hunter.mob_rules = dict(rules)
         print(f"[app] {name}: {choice.lower()}")
@@ -751,7 +830,7 @@ class App:
         threading.Thread(target=work, daemon=True).start()
 
     def save_rotation_settings(self):
-        SETTINGS.write_text(json.dumps(self.s, indent=1))
+        write_settings(self.s)
         self.rot_saved.configure(text=f"Saved {datetime.now():%H:%M:%S}"
                                       + (" - the running bot uses it now" if self.hunter is not None else ""))
         if self.hunter is not None:
@@ -1013,7 +1092,8 @@ class App:
         self.v_profile = tk.StringVar(value=self.s.get("profile") or "swordsman")
         cb = ttk.Combobox(keys, textvariable=self.v_profile, state="readonly", values=list(PROFILES))
         cb.bind("<<ComboboxSelected>>", lambda e: self.switch_profile())
-        row_of(keys, r, "Profile", cb, "Each class profile keeps its own skill and chair keys.")
+        row_of(keys, r, "Class", cb, "Your character's class: sets the weapon reach used with "
+               "attack range auto. Each class keeps its own skill and chair keys in this profile.")
         self._shown_profile = self.v_profile.get()
         self.prof_vars = {"skill": tk.StringVar(), "chair": tk.StringVar(), "aoe": tk.StringVar()}
         self.v_aoe_count = tk.StringVar()
@@ -1225,7 +1305,7 @@ class App:
                                       else self.s.get("rotation_style") or "fast"),
                       timers=timers, buff_key="", buff_every=0,
                       hp_potion_at=self.v_hp_at.get() / 100, mp_potion_at=self.v_mp_at.get() / 100)
-        SETTINGS.write_text(json.dumps(self.s, indent=1))
+        write_settings(self.s)
         self.register_hotkeys()
         h = self.hunter
         if h is not None:                      # apply to the running bot too
@@ -1236,7 +1316,109 @@ class App:
             h.potion_key = self.s["potion_key"] or None
             apply_cc(h, self.s)
             apply_range(h, self.s)
-        print("[app] settings saved")
+        print(f"[app] settings saved (profile {ACTIVE_PROFILE})")
+        return True
+
+    # ---------------------------------------------------------------- named profiles
+    def _profile_busy(self):
+        if self.state != "idle" or getattr(self, "learn_stop", None) is not None and \
+                not self.learn_stop.is_set():
+            messagebox.showinfo("Profiles", "Stop the bot first - profiles can't change while it runs.")
+            return True
+        return False
+
+    def _ask_name(self, title, prompt, initial=""):
+        from tkinter import simpledialog
+        name = simpledialog.askstring(title, prompt, initialvalue=initial, parent=self.root)
+        if name is None:
+            return None
+        name = " ".join(name.split())
+        if not name:
+            messagebox.showerror(title, "The name can't be empty.")
+            return None
+        if len(name) > 40:
+            messagebox.showerror(title, "Keep the name to 40 characters or fewer.")
+            return None
+        return name
+
+    def pick_profile(self, name):
+        if name == ACTIVE_PROFILE:
+            return
+        if self._profile_busy() or not self.save_settings():
+            self.v_named.set(ACTIVE_PROFILE)          # (unsaved/invalid fields: stay put)
+            return
+        self.s = use_profile(name)
+        self.rebuild_ui()
+        print(f"[app] profile: {name}")
+
+    def new_profile(self):
+        if self._profile_busy():
+            return
+        name = self._ask_name("New profile", "Name for the new profile (any name).\n"
+                                             "It starts as a copy of the current one.")
+        if name is None:
+            return
+        if find_profile(name):
+            messagebox.showerror("New profile", f"There's already a profile called {find_profile(name)!r}.")
+            return
+        if not self.save_settings():
+            return
+        PROFILE_STORE[name] = json.loads(json.dumps(_plain(self.s)))
+        self.s = use_profile(name)
+        self.rebuild_ui()
+        print(f"[app] new profile {name!r} (a copy of the last one) - now in use")
+
+    def rename_profile(self):
+        global ACTIVE_PROFILE
+        if self._profile_busy():
+            return
+        old = ACTIVE_PROFILE
+        name = self._ask_name("Rename profile", f"New name for {old!r}:", old)
+        if name is None or name == old:
+            return
+        clash = find_profile(name)
+        if clash and clash != old:
+            messagebox.showerror("Rename profile", f"There's already a profile called {clash!r}.")
+            return
+        PROFILE_STORE[name] = PROFILE_STORE.pop(old)
+        ACTIVE_PROFILE = name
+        write_settings(self.s)
+        self.cb_named.configure(values=profile_names())
+        self.v_named.set(name)
+        print(f"[app] profile {old!r} renamed to {name!r}")
+
+    def delete_profile(self):
+        if self._profile_busy():
+            return
+        if len(PROFILE_STORE) < 2:
+            messagebox.showinfo("Delete profile", "This is the only profile - make another one first.")
+            return
+        old = ACTIVE_PROFILE
+        if not messagebox.askyesno("Delete profile", f"Delete the profile {old!r} and all its settings?\n"
+                                                     "This can't be undone."):
+            return
+        PROFILE_STORE.pop(old)
+        self.s = use_profile(profile_names()[0])
+        self.rebuild_ui()
+        print(f"[app] profile {old!r} deleted - now using {ACTIVE_PROFILE!r}")
+
+    def rebuild_ui(self):
+        """Every tab shows the settings it was built with: build them all again for the
+        profile now in use (only while idle)."""
+        tab = None
+        try:
+            tab = self.nb.index(self.nb.select())
+        except Exception:
+            pass
+        for w in self.root.winfo_children():
+            w.destroy()
+        self.build()
+        if tab is not None:
+            try:
+                self.nb.select(tab)
+            except Exception:
+                pass
+        self.register_hotkeys()
 
     def apply_top(self):
         self.root.attributes("-topmost", bool(self.v_top.get()))
@@ -1873,7 +2055,7 @@ class App:
         except (ValueError, AttributeError):
             pass
         self.s["hunt_map"] = ""                          # (the old single-map setting)
-        SETTINGS.write_text(json.dumps(self.s, indent=1))     # (unknown keys are kept)
+        write_settings(self.s)     # (unknown keys are kept)
         self.show_hunt_map()
 
     def plan_add(self):
@@ -2534,9 +2716,14 @@ if __name__ == "__main__":
     # python app.py -u [--start] [--minutes=N] [--exit]
     #                                      the control panel (--start: begin hunting at once,
     #                                      --exit: close the window when the run is over)
+    for _stream in (sys.stdout, sys.stderr):
+        try:
+            _stream.reconfigure(errors="replace")    # (a profile called "Night ★" can't crash a print)
+        except Exception:
+            pass
     close_previous()
     minutes_arg = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--minutes=")), None)
-    profile_arg = next((a.split("=", 1)[1].lower() for a in sys.argv[1:] if a.startswith("--profile=")), None)
+    profile_arg = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--profile=")), None)
     # --hunt-map="Kerning City Middle Forest II" (or a map id): travel there, then hunt
     # --hunt-map="A;B": several maps = rotate between them (hunt_rotate_min each)
     huntmap_arg = next((a.split("=", 1)[1] for a in sys.argv[1:] if a.startswith("--hunt-map=")), None)
@@ -2553,14 +2740,24 @@ if __name__ == "__main__":
     if "--cc-players" in sys.argv or cc_every_arg is not None:
         CC_OVERRIDE.update({"when_players": True} if "--cc-players" in sys.argv else {})
         CC_OVERRIDE.update({"every_minutes": float(cc_every_arg)} if cc_every_arg is not None else {})
-    if profile_arg and profile_arg not in PROFILES:
-        sys.exit(f"--profile must be one of: {', '.join(PROFILES)}")
+    if profile_arg:
+        load_settings()
+        named = find_profile(profile_arg)
+        if named:
+            use_profile(named)                  # a named profile: all its settings
+            profile_arg = None
+        elif profile_arg.lower() not in PROFILES:
+            sys.exit(f"--profile must be a profile ({', '.join(profile_names())}) "
+                     f"or a class ({', '.join(PROFILES)})")
+        else:
+            profile_arg = profile_arg.lower()
     if "-u" not in sys.argv:
         run_headless(float(minutes_arg) if minutes_arg is not None else float(load_settings()["minutes"] or 0),
                      profile_arg, hunt_map=huntmap_arg)
         sys.exit(0)
     app = App()
     if profile_arg:
+        profile_arg = profile_arg.lower()
         app.v_profile.set(profile_arg)
         app.s["profile"] = profile_arg
         app.load_profile_fields()

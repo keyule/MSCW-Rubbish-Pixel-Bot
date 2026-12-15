@@ -1665,13 +1665,42 @@ class Explorer:
     def on_home(self, plat):
         return bool(getattr(self, "stay_mode", False) and plat is not None and plat.id in self.home_ids())
 
+    def off_home(self, plat):
+        """Stay mode, home floors known, and standing on a floor that isn't one of them
+        (knocked down by a hit)."""
+        return bool(getattr(self, "stay_mode", False) and getattr(self, "home", None)
+                    and plat is not None and plat.id not in self.home_ids())
+
+    def home_span(self, plat):
+        """(x0, x1) of the chosen floor `plat` belongs to - all its pieces - or None."""
+        h = getattr(self, "home", None)
+        if not getattr(self, "stay_mode", False) or not h or plat is None:
+            return None
+        for f in h["floors"]:
+            if plat.id in f:
+                ps = [self.graph.by_id[i] for i in f if i in self.graph.by_id]
+                return (min(q.x0 for q in ps), max(q.x1 for q in ps)) if ps else None
+        return None
+
     def stay_step(self, p, cur, player_screen=None):
         """Stay mode: hold the chosen floor(s) - picked on the Rotation tab, or the one we
         started on. Walk a floor end to end and back (the hunter fights everything met on the
         way), then on to the next chosen floor; knocked off -> route back."""
+        h = self.ensure_home(cur)
+        floors = h["floors"]
+        if not floors or any(i not in self.graph.by_id for f in floors for i in f):
+            self.home = None                               # map rebuilt: start again
+            return False
+        return self._stay_step(p, cur, h, player_screen)
+
+    def ensure_home(self, cur):
+        """Stay mode's floors for this map, picked now if not yet: the chosen ones (Rotation
+        tab) or the floor `cur` we're on. The hunter calls this on its first tick - picked
+        only once nothing was left to fight, a busy start floor left it unknown, and a knock
+        down from there went unnoticed (it fought the floor below for good)."""
         key = self.n.layout.key
         h = getattr(self, "home", None)
-        if h is None or h["key"] != key:
+        if (h is None or h["key"] != key) and cur is not None:
             picked = [i for i in (getattr(self, "stay_floors", None) or {}).get(key, ())
                       if i in self.graph.by_id]
             floors = []
@@ -1686,10 +1715,10 @@ class Explorer:
                 self.log(f"stay mode: {'chosen' if picked else 'start'} floor - platform(s) "
                          f"{', '.join(str(i) for i in sorted(f))} (x {min(q.x0 for q in ps):.0f}-"
                          f"{max(q.x1 for q in ps):.0f})")
+        return h
+
+    def _stay_step(self, p, cur, h, player_screen=None):
         floors = h["floors"]
-        if not floors or any(i not in self.graph.by_id for f in floors for i in f):
-            self.home = None                               # map rebuilt: start again
-            return False
         mine = next((n for n, f in enumerate(floors) if cur.id in f), None)
         if mine is not None and mine != h["i"] and h.get("going") is None:
             h.update(i=mine, ends=0, since=time.time())    # knocked onto another chosen floor

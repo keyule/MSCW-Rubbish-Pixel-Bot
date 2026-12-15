@@ -89,6 +89,19 @@ map data. Wait until it says *Setup done*. (Run it again after a big game patch.
 The bot pauses by itself whenever the game is not the active window, and lets go of every key.
 Stop it before you take over the keyboard.
 
+### Profiles
+
+The **Profile** bar at the top of the window holds complete sets of settings: keys, potions,
+buffs, rotation and its chosen floors, maps to hunt, monster rules, Discord alerts. Use one per
+character or per hunting spot.
+
+- **New** makes a copy of the current profile under any name you like, and switches to it.
+- **Rename** and **Delete** act on the profile in use. You can't delete the last one.
+- Picking another profile saves the current one first. Switching only works while the bot is stopped.
+
+Your settings from before profiles existed become the first profile, called "Swordsman".
+`python app.py -u --profile="Night grind"` starts with that profile.
+
 ### The tabs
 
 | tab | what it's for |
@@ -168,7 +181,7 @@ One tick of `Hunter.tick()` (`hunt.py`):
 | (main folder) | `app.py` (run this), `setup.bat`, `start.bat`, `requirements.txt`, your `settings.json` |
 | `bot/` | everything the bot runs on - the files below |
 | `training/` | building datasets, labelling and training the detector |
-| `tools/` | small extras the bot doesn't use (`mouse.py`) |
+| `tools/` | extras the bot doesn't use while running: `sim_stay.py` (offline simulator, below), `mouse.py` |
 | `layouts/` | what the bot knows per map (learned moves, your corrections, kill tallies) and `layouts/wz/`, the map data read from the game |
 | `templates/` | small pictures the bot matches (damage digits, rope) and pictures read from the game |
 | `runs/detect/runs/` | trained detector models (`maple13a` is the one in use) |
@@ -200,8 +213,8 @@ or `python training/train.py`.
 
 ### Extending it
 
-- **Another class** - `PROFILES` in `app.py` and `profiles` in the settings: skill key, when to
-  use it (MP), chair. Attack reach per weapon is in `bot/weapon_reach.py`.
+- **Another class** - `PROFILES` in `app.py` and `profiles` in the settings (inside each named
+  profile, under the Class picker): skill key, when to use it (MP), chair. Attack reach per weapon is in `bot/weapon_reach.py`.
 - **A new map** - nothing to do if the game data was read: the layout comes from `layouts/wz/`.
   Hunting quality depends on the detector knowing that map's monsters (see training).
 - **Moves the bot gets wrong** - mark a rope or move as dead/works in the Map tab; corrections
@@ -212,6 +225,23 @@ or `python training/train.py`.
   shows the map the bot believes in.
 
 ---
+
+### Testing offline: the simulator
+
+`tools/sim_stay.py` runs the real hunter and explorer code against a fake game built from the
+map's game data: no game window, no keys pressed, and a 10-minute run takes about 20 seconds.
+Monsters wander, take two hits and knock the character back. Every so often it is pushed off
+its floor on purpose. It prints how much time the bot spent on the chosen floor(s), kills there
+and elsewhere, how often it walked off by itself, and how long the way back took. It also draws
+the run to `logs/sim_stay_<floors>.png`.
+
+```
+python tools/sim_stay.py --floors 30081 --minutes 10 --knock-every 45 --seed 2
+```
+
+Without `--floors` it uses the Stay floors saved for the map. The screen, keys and monsters are
+faked, and the climb back up is a flat 3 s trip rather than real rope and jump moves, so it tests
+the bot's decisions, not its movement. It needs the game data from step 4.
 
 ## Training the detector
 

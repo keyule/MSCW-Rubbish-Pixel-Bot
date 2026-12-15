@@ -10,6 +10,9 @@ below the overlap are new. Runs in its own thread on the latest frame the hunter
 """
 import difflib
 import re
+
+import cv2
+import numpy as np
 import threading
 import time
 
@@ -17,6 +20,7 @@ MSG_BOX = (1100, 520, 1380, 662)          # x0, y0, x1, y1 in window px (bottom-
 ITEM = re.compile(r"^(.+?)\s*[xX×]\s*(\d+)\s*earned", re.I)
 MESOS = re.compile(r"mesos\s*\(\+?\s*([\d,\.]+)\)", re.I)
 EXP = re.compile(r"received\s*e\s*x\s*p", re.I)
+TEXT_MIN, TEXT_GREY = 200, 30       # message letters: every channel >= 200, nearly grey
 
 
 # drops on the early maps; OCR'd names snap to these when close (others are kept as read)
@@ -30,8 +34,13 @@ def parse(line):
     """('item', name, n) | ('mesos', None, n) | ('exp', None, 0) | None for garbled/other lines."""
     m = ITEM.search(line)
     if m:
-        return ("item", m.group(1).strip(), int(m.group(2)))
+        name = m.group(1).strip()
+        if sum(ch.isalpha() or ch in " '-." for ch in name) < 0.85 * len(name) or len(name) < 3:
+            return None                    # garbled ("-J.:g x1 earned"): read again next time
+        return ("item", name, int(m.group(2)))
     m = MESOS.search(line)
+    if m and not re.search(r"a\s*[il1]\s*ned", line, re.I):
+        return None                        # "Y:Jay :++:c mesos (+40)": a garbled copy of a pickup
     if m:
         try:
             return ("mesos", None, int(re.sub(r"[^\d]", "", m.group(1))))
@@ -123,10 +132,24 @@ class LootLog:
     def stop(self):
         self._stop.set()
 
-    def read(self, frame):
+    @staticmethod
+    def text_only(crop):
+        """The messages are light grey/white letters: keep only those, black on white, at 2x.
+        On a bright background (the rock of Excavation Site I's bottom floor) the OCR found
+        nothing in the plain picture - two runs counted 0 kills - but reads this at 0.9."""
+        c = crop.astype(np.int16)
+        lo, hi = c.min(axis=2), c.max(axis=2)
+        img = np.full(crop.shape[:2], 255, np.uint8)
+        img[(lo >= TEXT_MIN) & (hi - lo <= TEXT_GREY)] = 0
+        img = cv2.resize(img, None, fx=2, fy=2, interpolation=cv2.INTER_NEAREST)
+        return np.ascontiguousarray(cv2.cvtColor(img, cv2.COLOR_GRAY2BGR))
+
+    def read(self, frame, plain=False):
+        """Message lines in the box. Reads the text-only picture; plain=True the picture as
+        it is (white clouds behind the text can swallow letters in the text-only one)."""
         x0, y0, x1, y1 = MSG_BOX
-        crop = frame[y0:y1, x0:x1][..., ::-1]           # RGB -> BGR for the OCR model
-        res, _ = self._ocr(crop)
+        crop = frame[y0:y1, x0:x1]
+        res, _ = self._ocr(np.ascontiguousarray(crop[..., ::-1]) if plain else self.text_only(crop))
         lines = []
         for box, text, score in sorted(res or [], key=lambda r: r[0][0][1]):   # top to bottom
             p = parse(text) if float(score) > 0.6 else None
@@ -146,10 +169,14 @@ class LootLog:
             t = time.time()
             frame = self.get_frame()
             if frame is not None and frame.shape[0] >= MSG_BOX[3] and frame.shape[1] >= MSG_BOX[2]:
+                self._n = getattr(self, "_n", 0) + 1
                 try:
-                    lines = self.read(frame)
-                except Exception:
+                    lines = self.read(frame, plain=self._n % 3 == 0)     # (mostly text-only)
+                except Exception as e:
                     lines = None
+                    if not getattr(self, "_err_said", False):
+                        self._err_said = True
+                        self.log(f"[loot] reading the messages failed: {e}")
                 if lines is not None:
                     texts = [l[0] for l in lines]
                     for text in self.fresh(texts):

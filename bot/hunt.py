@@ -34,6 +34,8 @@ from nav import SCREEN_PER_MM, Navigator
 ATTACK_RANGE = 45     # screen px between player and monster centres (a Beginner swing is short);
                       # the default - settings.json "attack_range" overrides it (Hunter.attack_range)
 SAME_LEVEL = 30       # vertical screen px for "same platform"
+OFF_HOME_FIGHT = 4.0  # s: knocked off the chosen floor, fight what's at us this long, then just go back up
+STAY_EDGE = 3.0      # minimap px: stay mode never walks after a monster closer than this to the floor's end
 SIT_AFTER_HIT = 10    # s after taking damage before the game lets you sit on a chair
 REST_HITS_LEAVE = 2   # (old rule, now only when clearing doesn't help - see REST_CLEARS_MAX)
 REST_CLEARS_MAX = 3   # hit while resting: clear the platform of monsters, at most this many times a
@@ -260,6 +262,19 @@ class Hunter:
         """False once walking `want` toward a monster hasn't moved us for 1.5 s (a wall, an
         edge we won't walk off): that side is then ignored from here for 10 s."""
         now = time.time()
+        span = self.explorer.home_span(getattr(self, "_here_plat", None))
+        if span is not None:
+            # stay mode: walking after a monster never takes us off the chosen floor's end -
+            # chasing one standing out at the edge walked the bot off and down a level
+            if (want == "right" and x >= span[1] - STAY_EDGE) or (want == "left" and x <= span[0] + STAY_EDGE):
+                if not (self.blocked and self.blocked[0] == want and abs(self.blocked[1] - x) <= 2
+                        and now < self.blocked[2]):
+                    print(f"  stay mode: at the {want} end of the chosen floor (x={x:.1f}) - "
+                          f"not walking off it after a monster")
+                self.blocked = (want, x, now + 10)
+                self.approach = None
+                self.stop_moving()
+                return False
         a = self.approach
         if a is None or a[0] != want or abs(x - a[1]) >= 0.5 or now - a[2] > 3:
             self.approach = (want, x, now)
@@ -1592,8 +1607,12 @@ class Hunter:
                 left = (gap - HOP_CLEAR) / self.n.scale
                 self.c.maybe_hop(mm, want, left + self.c.HOP_MIN_LEFT if left > 0 else 0)
                 return True
-            self.target = None              # can't get to it from here (wall, gap)
-            return False
+            if not (self.explorer.home_span(getattr(self, "_here_plat", None))
+                    and abs(dx) <= self.attack_range + 25):
+                self.target = None              # can't get to it from here (wall, gap)
+                return False
+            # (stay mode at the floor's end, the monster just past reach: swing from here -
+            #  it walks into the blade or into us)
         self.stop_moving()
         if not self.c.can_swing():
             return True                      # last swing still playing: just keep watching
@@ -1632,6 +1651,9 @@ class Hunter:
         self._rope_aborts = hist
         if len(hist) >= 3:
             return False
+        if getattr(self, "_off_home_said", False) and \
+                now - getattr(self, "_off_home_since", 0) > OFF_HOME_FIGHT:
+            return False                     # stay mode, climbing back up: not stopping for them
         try:
             frame = self.c.vision.frame()
             p = self.d.player(frame)
@@ -1666,6 +1688,9 @@ class Hunter:
             p = self.d.player(frame)
             if p is None:
                 return False
+            if self.explorer.off_home(self.explorer.graph.at(*pos) if pos else None) and \
+                    time.time() - getattr(self, "_off_home_since", 0) > OFF_HOME_FIGHT:
+                return False                 # stay mode, on the way back up: keep walking
             feet = p[1]
             for m in self.d.monsters(frame):
                 if not self.real_monster(m) or looks_like_loot(m):
@@ -1850,7 +1875,14 @@ class Hunter:
             look = None              # stopped twice here already (a monster across a gap that
                                      # walk_look sees but the hunter won't fight): just loot
 
+        # never sweep off the floor's end: a kill at the edge of a stay-mode floor had the
+        # sweep walk off it and down a level (tools/sim_stay.py found it)
+        _, cur = self.explorer.here()
+        span = self.explorer.home_span(cur) or ((cur.x0, cur.x1) if cur is not None else None)
+
         def go(x, t):
+            if span is not None:
+                x = min(max(x, span[0] + STAY_EDGE), span[1] - STAY_EDGE)
             self.c.move_to(x, tol=1.0, timeout=t, on_tick=look)
             if look and getattr(self.c, "interrupted", False):
                 breaks[key] = breaks.get(key, 0) + 1
@@ -2209,10 +2241,29 @@ class Hunter:
                     or (self.explorer.on_home(cur_plat) and self.explorer.on_home(m_plat)):   # (stay: one floor, many pieces)
                 level.append(m)
         ex = self.explorer
+        if getattr(ex, "stay_mode", False) and cur_plat is not None:
+            ex.ensure_home(cur_plat)
+        off_home = ex.off_home(cur_plat)
+        if off_home:
+            # stay mode, knocked down off the chosen floor: head straight back up. Fight only
+            # what's in the way or already at us - not the floor down here (clear mode made it
+            # "N monsters on this floor - fighting them first", and a lock on a monster from up
+            # there went on to the ones below it)
+            if not getattr(self, "_off_home_said", False):
+                self._off_home_said = True
+                self._off_home_since = time.time()
+                print(f"stay mode: knocked down to platform {cur_plat.id} - going back up, "
+                      f"only fighting monsters in the way")
+            t0 = self.target
+            if t0 is not None and not any(abs(t0["mx"] - (mm[0] + (m.x - px) / self.n.scale)) * self.n.scale
+                                          <= self.attack_range + 40 for m in level):
+                self.target = None
+        else:
+            self._off_home_said = False
         fight_here = False
         if (ex.target is not None and cur_plat is not None and ex.target.id != cur_plat.id
                 and len(level) >= (1 if getattr(self, "clear_mode", False) else FIGHT_HERE_AT)
-                and not self.target):
+                and not self.target and not off_home):
             # on the way somewhere, but this floor has several: they're worth more than the trip.
             # The trip stays planned and carries on once they're dead (dropping it made the
             # explorer pick a new floor after every fight - back and forth across the map)
@@ -2221,7 +2272,7 @@ class Hunter:
                 self._here_note = time.time() + 10
                 print(f"  {len(level)} monsters on this floor - fighting them before going on "
                       f"to platform {ex.target.id}")
-        if (ex.target is not None and cur_plat is not None and ex.target.id != cur_plat.id
+        if (((ex.target is not None and cur_plat is not None and ex.target.id != cur_plat.id) or off_home)
                 and level and not self.target and not fight_here):
             # on the way to another floor (this one was cleared): only monsters in the way or
             # already at us - not ones that spawned behind, or it never leaves
@@ -2237,11 +2288,20 @@ class Hunter:
             way = [m for m in level if in_way(m)]
             if len(way) < len(level) and time.time() > getattr(self, "_way_note", 0):
                 self._way_note = time.time() + 10
-                print(f"  leaving for platform {ex.target.id}: {len(level) - len(way)} monster(s) "
+                print(f"  leaving for platform {ex.target.id if ex.target else '?'}: {len(level) - len(way)} monster(s) "
                       f"not in the way - leaving them")
             level = way
         elif ex.target is None or cur_plat is None or ex.target.id == cur_plat.id:
             level = self.last_one_left(level, px, mm, cur_plat)
+        off_go = off_home and time.time() - getattr(self, "_off_home_since", 0) > OFF_HOME_FIGHT
+        if off_go:
+            # a busy floor down here always has one at us: fighting "only what's in the way"
+            # kept it below for up to 45 s (offline simulation, tools/sim_stay.py) - go now
+            if level or self.target:
+                if time.time() > getattr(self, "_off_go_note", 0):
+                    self._off_go_note = time.time() + 10
+                    print(f"  {OFF_HOME_FIGHT:.0f}s off the chosen floor - leaving the monsters here, going back up")
+            level, self.target = [], None
         b = self.blocked
         if b and time.time() < b[2] and abs(mm[0] - b[1]) <= 2:
             # we couldn't walk any further that way from here (wall, gap): ignore mobs over there
@@ -2292,7 +2352,7 @@ class Hunter:
             return
         if CROWD_HOLD and self.crowd_step(level, px, now):
             return
-        if self.hit_above(mobs, level, t, px, feet, mm, now):
+        if not off_go and self.hit_above(mobs, level, t, px, feet, mm, now):
             return
         if t:
             # a nearer monster while the locked one is still out of reach: switch to it - in
@@ -2398,7 +2458,7 @@ class Hunter:
             if self.engage(m, px, mm):
                 return
 
-        if self.pick_visible(items, px, feet, mm, cur_plat):
+        if not off_home and self.pick_visible(items, px, feet, mm, cur_plat):
             return
         self.stop_moving()
         if self.d.knows_items:
@@ -2406,7 +2466,7 @@ class Hunter:
             self.kill_spots = [s for s in self.kill_spots
                                if abs((s[0] - mm[0]) * self.n.scale) > 600
                                or any(abs(it.x - (px + (s[0] - mm[0]) * self.n.scale)) < 80 for it in items)]
-        if self.loot_step(mm):
+        if not off_home and self.loot_step(mm):
             return
 
         # No fight on this level: explore the map using the minimap layout (or, in practice

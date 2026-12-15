@@ -38,17 +38,38 @@ def focus(hwnd):
 
 import threading
 _local = threading.local()          # mss handles can't be shared between threads
+GRAB_RETRY_FOR = 8.0                # s: keep retrying a failed screen grab this long
 
 
 def grab_region(left, top, width, height):
     """Screen region as an RGB numpy array. Uses mss (~7 ms for the whole window,
     ~3 ms for the minimap); PIL's ImageGrab took ~40 ms for either."""
-    sct = getattr(_local, "sct", None)
-    if sct is None:
-        import mss
-        sct = _local.sct = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
-    shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
-    return np.ascontiguousarray(np.asarray(shot)[..., 2::-1])   # BGRA -> RGB
+    import time
+    import mss
+    deadline = None
+    while True:
+        sct = getattr(_local, "sct", None)
+        if sct is None:
+            sct = _local.sct = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
+        try:
+            shot = sct.grab({"left": left, "top": top, "width": width, "height": height})
+            return np.ascontiguousarray(np.asarray(shot)[..., 2::-1])   # BGRA -> RGB
+        except mss.exception.ScreenShotError:
+            # Windows refused the copy for a moment (BitBlt failed: the screen locking, a UAC
+            # prompt, the display changing mode...). It stopped a whole run once - start a
+            # fresh handle and try again for a few seconds before giving up
+            try:
+                sct.close()
+            except Exception:
+                pass
+            _local.sct = None
+            now = time.time()
+            if deadline is None:
+                deadline = now + GRAB_RETRY_FOR
+                print("[capture] screen grab failed (BitBlt) - retrying")
+            elif now > deadline:
+                raise
+            time.sleep(0.2)
 
 
 def grab(hwnd):

@@ -70,7 +70,8 @@
    "dead": false,
    "tries": 0,
    "det_seen": 25,
-   "det_missed": 4
+   "det_missed": 4,
+   "jg_miss": 2
   },
   {
    "seen": false,
@@ -218,5 +219,7 @@
  "minimap_size": [
   262,
   120
- ]
+ ],
+ "map_dx": 0.0,
+ "map_dx_n": 0
 }

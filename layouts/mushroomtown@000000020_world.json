@@ -1,0 +1,94 @@
+{
+ "next_id": 10051,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 10012,
+   "x0": 67.8,
+   "x1": 128.9,
+   "level": 27.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10019,
+   "x0": 62.2,
+   "x1": 67.8,
+   "level": 31.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10025,
+   "x0": 34.1,
+   "x1": 62.2,
+   "level": 34.75,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10042,
+   "x0": 62.2,
+   "x1": 72.7,
+   "level": 16.0,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 10050,
+   "x0": 45.3,
+   "x1": 55.8,
+   "level": 27.25,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": [
+  {
+   "a": 10025,
+   "b": 10019,
+   "kind": "leap_right_hop1",
+   "x": 60.7,
+   "ok": 2,
+   "fail": 2,
+   "t": 1797600885
+  },
+  {
+   "a": 10025,
+   "b": 10019,
+   "kind": "leap_right_hopF",
+   "x": 61.9,
+   "ok": 1,
+   "fail": 0
+  },
+  {
+   "a": 10019,
+   "b": 10012,
+   "kind": "leap_right_run",
+   "x": 66.3,
+   "ok": 3,
+   "fail": 1,
+   "t": 1797600891
+  }
+ ]
+}

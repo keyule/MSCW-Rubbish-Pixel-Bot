@@ -172,11 +172,69 @@ class ViewFinder:
         oy, ox = np.unravel_index(int(np.argmin(ssd)), ssd.shape)
         return (float(ox + ax), float(oy + ay)), float(ssd[oy, ox])
 
+    # Height from the screen (capture.Vision sets this: () -> (world y in screen px, camera
+    # resets) or None) and screen px per minimap px. The screen measures how far the character
+    # moved up or down exactly; the window can only have moved by that much minus how far the
+    # dot moved inside it. On Perion (dot always mid-window, so the window's position is ALL the
+    # height there is) the floor guess flipped the window 73-77 px between the stairs and the
+    # ground every second, and the picture match once drifted 77 px with the character
+    # standing still: every floor was then misread.
+    screen = None
+    screen_k = 16.0
+    SCREEN_TOL = 2.0     # minimap px a guess may differ from the screen's prediction
+    _s_last = None       # (screen y, resets, window offset y, dot y in the window)
+    screen_locked = False
+
     def locate(self, mm_rgb, dot=None):
         """Offset (dx, dy) of the visible window inside the full map (minimap px). `dot` = the
         player dot in window coordinates (for the edge rule)."""
         if not self.scrolls:
             return self.offset
+        ox, oy = self._locate(mm_rgb, dot)
+        sv = self.screen() if self.screen is not None else None
+        oy2, self.how = self.screen_fix(oy, dot, sv, self.how, time.time())
+        if oy2 != oy:
+            self.offset = (ox, oy2)
+        return self.offset
+
+    def screen_fix(self, oy, dot, sv, how, now):
+        """The window's y offset checked against the screen: (offset, how). Once tracking, the
+        screen's prediction is used, not the guess (letting guesses within a px or two through
+        let a drifting picture match creep the window 2 px at a time). Guesses only count at
+        the map's top/bottom edge (exact) or when the picture match, checked 5 times at least
+        0.8 s apart, keeps asking for the same correction (how a wrong start is put right)."""
+        prev = self._s_last
+        if not (self.scroll_y and sv is not None and dot is not None):
+            self._s_last = None
+            return oy, how
+        edge = "top edge" in how or "bottom edge" in how
+        # (only once the reading is known good: the explorer locks it when the character
+        # stands on a real floor, and unlocks it when it stands on none - a wrong first guess,
+        # 10 px off on a fresh start, was otherwise held for good)
+        if prev is not None and self._known and not edge and self.screen_locked:
+            moved = (sv[0] - prev[0]) / self.screen_k if sv[1] == prev[1] else 0.0
+            pred = min(max(prev[2] + moved - (dot[1] - prev[3]), 0.0), self.max_off[1])
+            accept = False
+            if "picture" in how and abs(oy - pred) > self.SCREEN_TOL:
+                votes = [v for v in getattr(self, "_pic_votes", []) if now - v[0] < 8.0]
+                if not votes or now - votes[-1][0] >= 0.8:
+                    votes.append((now, oy - pred))
+                self._pic_votes = votes
+                last = [v[1] for v in votes[-5:]]
+                if len(last) == 5 and max(last) - min(last) <= 1.5:
+                    self._pic_votes, accept = [], True
+                    how += ", picture agreed 5x"
+            elif "picture" in how:
+                self._pic_votes = []                  # it agrees with the screen again
+            if not accept:
+                if abs(oy - pred) > 0.5:
+                    self.screen_overrides = getattr(self, "screen_overrides", 0) + 1
+                    how = (how + ", " if how else "") + "screen"
+                oy = pred
+        self._s_last = (sv[0], sv[1], oy, dot[1])
+        return oy, how
+
+    def _locate(self, mm_rgb, dot=None):
         W, H = self.view
         gray = cv2.cvtColor(np.ascontiguousarray(mm_rgb), cv2.COLOR_RGB2GRAY).astype(np.float32)
         if self.pic is not None:

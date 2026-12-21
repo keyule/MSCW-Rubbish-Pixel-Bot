@@ -6,6 +6,7 @@ import atexit
 import random
 import threading
 import time
+import collections
 
 import interception
 
@@ -28,6 +29,35 @@ class Stopped(BaseException):
     `except Exception` on the way swallows it."""
 
 
+# One key event at a time. The pickup thread (_loot_spam) taps its key while the bot's own
+# thread presses and lets go of arrows: both called the driver at once, and an arrow's key-up
+# could go missing - on East Entrance to Mushroom Town the character kept running left (and
+# jumping) after the bot had let go of both keys, straight off the floor, 20+ times.
+_KEY_LOCK = threading.Lock()
+KEY_TRAIL = collections.deque(maxlen=4000)    # (time, key, True = down) - logged on a fall
+
+
+def _send(down, key):
+    with _KEY_LOCK:
+        (interception.key_down if down else interception.key_up)(key, delay=0)
+        KEY_TRAIL.append((time.time(), key, down))
+
+
+def recent_keys(secs=6.0, skip=()):
+    """[(s ago, key, down)] key events over the last secs (keys in skip left out)."""
+    now = time.time()
+    out, state = [], {}
+    for t, k, d in list(KEY_TRAIL):
+        if k in skip:
+            continue
+        if state.get(k) == d:
+            continue                         # (a held key re-sent: not a change)
+        state[k] = d
+        if now - t <= secs:
+            out.append((now - t, k, d))
+    return out
+
+
 class Controller:
     def __init__(self, keys=None, vision=None, stop_event=None):
         interception.auto_capture_devices(keyboard=True, mouse=False)
@@ -44,8 +74,9 @@ class Controller:
             raise NotFocused("could not focus MapleStory")
         self.loot_while_walking = True
         self.loot_fast_until = 0.0     # set while walking to loot on purpose: tap pickup faster
-        threading.Thread(target=self._loot_spam, daemon=True).start()
-        atexit.register(lambda: interception.key_up(self.keys["pickup"], delay=0))
+        self.closed = threading.Event()
+        threading.Thread(target=self._loot_spam, daemon=True, name="loot_spam").start()
+        atexit.register(lambda: _send(False, self.keys["pickup"]))
 
     def release_leftovers(self):
         """Send key-up for every key the bot ever holds. A bot that was killed outright (Task
@@ -55,7 +86,7 @@ class Controller:
         names = {"left", "right", "up", "down", "esc", "enter"} | {k for k in self.keys.values() if k}
         for k in names:
             try:
-                interception.key_up(k, delay=0)
+                _send(False, k)
             except Exception:
                 pass                      # (a key name the driver doesn't know: skip it)
 
@@ -63,15 +94,15 @@ class Controller:
         """Tap pickup about every 0.5 s while a walk key is held, so items are picked up in
         passing (every ~0.1 s was a machine-gun of Z presses; every 1 s walked past too much)."""
         key = self.keys["pickup"]
-        while True:
+        while not self.closed.is_set():
             try:
                 walking = "left" in self.held or "right" in self.held
                 key = self.keys["pickup"]          # (can be changed in the app)
                 if (self.loot_while_walking and walking and not self.stop_event.is_set()
                         and is_foreground(self.vision.hwnd)):
-                    interception.key_down(key, delay=0)
+                    _send(True, key)
                     time.sleep(random.uniform(0.03, 0.04))
-                    interception.key_up(key, delay=0)
+                    _send(False, key)
                     # ~0.5 s from press to press walking about; ~0.3 s while walking to loot
                     fast = time.time() < self.loot_fast_until
                     time.sleep(random.uniform(*(LOOT_GAP_FAST if fast else LOOT_GAP)) - 0.035)
@@ -80,14 +111,32 @@ class Controller:
             except Exception:
                 time.sleep(0.1)
 
+    def close(self):
+        """Done with this controller: stop its pickup thread and the screen tracker on its
+        Vision. Every run makes a new controller, and each one's threads ran on for good - after
+        a few starts and stops several trackers grabbed the screen nonstop at once (lag, failed
+        screen grabs, 2+ GB)."""
+        self.closed.set()
+        try:
+            self.release_all()
+        except Exception:
+            pass
+        tr = getattr(self.vision, "tracker", None)
+        if tr is not None:
+            tr.close()
+
     # --- low level -------------------------------------------------------
     def check_stop(self):
         if self.stop_event.is_set():
             self.release_all()
             raise Stopped("stopped by the user")
 
+    guard_hook = None     # optional callable run before every key press (get21: chat-box fix)
+
     def _guard(self):
         self.check_stop()
+        if self.guard_hook is not None:
+            self.guard_hook()
         if not is_foreground(self.vision.hwnd):
             self.release_all()
             import ctypes
@@ -99,11 +148,11 @@ class Controller:
 
     def down(self, key):
         self._guard()
-        interception.key_down(key, delay=0)
+        _send(True, key)
         self.held.add(key)
 
     def up(self, key):
-        interception.key_up(key, delay=0)
+        _send(False, key)
         self.held.discard(key)
 
     def release_all(self):
@@ -200,8 +249,20 @@ class Controller:
         """Turn left/right without (meaningfully) moving."""
         self.tap(direction, hold=0.03)
 
+    NUDGE_TOL_EXACT = 0.25   # minimap px (~4 screen px) once the position is exact: a 0.05 s
+                             # tap moves 2-7 px, so this window is always reachable
+
     def nudge_to(self, target_x, tol=0.6, max_taps=12):
-        """Fine positioning with short taps (walking overshoots by 1-2 minimap px)."""
+        """Fine positioning with short taps (walking overshoots by 1-2 minimap px).
+        With the exact position it learns as it goes: how far the last walk slid after the key
+        was let go (-> slide_s, so the next walk brakes in the right place) and how far a tap
+        moves this character (-> shorter taps for the last bit, instead of hopping across the
+        spot from side to side)."""
+        exact = self.vision.exact()
+        if exact:
+            tol = min(tol, self.NUDGE_TOL_EXACT)
+            time.sleep(0.1)                   # (let a walk's slide finish before measuring)
+            self._learn_slide()
         for _ in range(max_taps):
             pos = self.position()
             if pos is None:
@@ -209,12 +270,40 @@ class Controller:
             dx = target_x - pos[0]
             if abs(dx) <= tol:
                 return True
-            self.tap("right" if dx > 0 else "left", hold=0.05, after=0.12)
+            hold = 0.05
+            if exact and self.tap_px:
+                # a tap moves ~tap_px; for less than that hold it shorter (0.03 s barely moves)
+                hold = min(0.05, max(0.03, 0.05 * abs(dx) / self.tap_px))
+            self.tap("right" if dx > 0 else "left", hold=hold, after=0.12)
+            if exact and hold >= 0.05:
+                q = self.position()
+                if q is not None:
+                    moved = abs(q[0] - pos[0])
+                    if 0.1 < moved < 3.0:
+                        self.tap_px = moved if not self.tap_px else 0.7 * self.tap_px + 0.3 * moved
         return False
+
+    slide_s = None      # learned seconds of walking speed slid after letting go (None: SLIDE_S)
+    tap_px = None       # learned minimap px a 0.05 s tap moves
+    _brake = None       # (time, x at let-go, speed, direction) of move_to's last early let-go
+
+    def _learn_slide(self):
+        """After a braked walk has come to rest: compare where it stopped with where it let go."""
+        b, self._brake = self._brake, None
+        if not b or time.time() - b[0] > 0.8 or b[2] < 3.0:
+            return
+        pos = self.position()
+        if pos is None:
+            return
+        slid = (pos[0] - b[1]) * b[3]                   # px further on after letting go
+        s = min(max(slid / b[2], 0.0), 0.3)
+        cur = self.slide_s if self.slide_s is not None else self.SLIDE_S
+        self.slide_s = 0.6 * cur + 0.4 * s
 
     def position(self):
         return self.vision.player()
 
+    SLIDE_S = 0.09     # s of walking speed the character slides on after a walk key is let go
     TICK_CLEAR = 0.5   # s of walking left: no on_tick checks this close (they're blind time)
     JUMP_RISE = 6.5    # minimap px a jump climbs at most (it rises ~5.5 - mapgraph.JUMP_UP):
                        # a wall rising higher than this from our feet isn't worth jumping at
@@ -286,7 +375,7 @@ class Controller:
         return True
 
     def move_to(self, target_x, tol=1.5, timeout=None, stuck_after=0.5, max_jumps=3, verbose=False,
-                on_tick=None, tick_every=0.3):
+                on_tick=None, tick_every=0.3, brake=True):
         """Walk horizontally until the player's minimap x is within tol of target_x.
 
         If progress stalls (a step or ledge in the way), jumps while still holding
@@ -297,6 +386,7 @@ class Controller:
         Returns True on arrival, False on timeout / stuck / lost player dot / interrupted.
         """
         self.interrupted = False
+        exact = self.vision.exact()
         if timeout is None:
             pos = self.position()
             dist = abs(target_x - pos[0]) if pos else 50
@@ -325,7 +415,13 @@ class Controller:
                     v = (x - hist[0][1]) / (now - hist[0][0])
                     if (v > 0) == (dx > 0):          # still heading for it
                         speed = min(abs(v), 12.0)
-                if abs(dx) <= tol:
+                # with an exact position (screenpos.py) let go early by the slide: after the key
+                # is released the character still slides ~12 px (0.09 s) at full walking speed
+                slide_s = self.slide_s if self.slide_s is not None else self.SLIDE_S
+                slide = speed * slide_s if exact and brake else 0.0
+                if abs(dx) <= tol + slide:
+                    if slide > 0:
+                        self._brake = (now, x, speed, 1 if dx > 0 else -1)
                     return True
                 want = "right" if dx > 0 else "left"
                 if held_dir != want:

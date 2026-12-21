@@ -30,16 +30,44 @@ VARIANTS = {
 REPS = 3                    # jumps per variant and direction when calibrating
 
 
-def load():
+def _character_phys():
+    """layouts/physics_<character>.json for the logged-in character: characters jump and run
+    differently (a Fighter with speed gear vs a fresh Beginner), so each gets its own
+    measurements. The shared physics.json is the fallback until it has been measured."""
     try:
-        return json.loads(PHYS.read_text())
-    except (OSError, ValueError):
-        return None
+        name = (PHYS.parents[1] / "templates" / "last_character.txt").read_text().strip()
+    except OSError:
+        name = ""
+    return PHYS.with_name(f"physics_{name}.json") if name else PHYS
+
+
+def load():
+    """Shared measurements, with this character's own on top (a partial calibration of one
+    character must not drop the jumps it didn't re-measure)."""
+    out = None
+    for path in (PHYS, _character_phys()):
+        try:
+            d = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if out is None:
+            out = d
+        elif path != PHYS:
+            out = {**out, **d, "variants": {**out.get("variants", {}), **d.get("variants", {})}}
+    return out
 
 
 def save(phys):
     PHYS.parent.mkdir(exist_ok=True)
-    PHYS.write_text(json.dumps(phys, indent=1))
+    _character_phys().write_text(json.dumps(phys, indent=1))
+
+
+# Running jumps went off too late: on East Entrance to Mushroom Town the run 10065 -> 10074
+# planned from x=163.9 (it lands from 162.9-164.9) ran off the floor's end at 162.1 instead,
+# again and again. Aim further ahead than the bare reaction time, and never let the run-up
+# reach the end of the floor: jump EDGE_GUARD minimap px before it whatever the plan says.
+LEAP_LEAD_S = 0.10    # s ahead the position is predicted when timing the take-off (was 0.05)
+EDGE_GUARD = 0.9      # minimap px before the floor's end the run-up jumps at the latest
 
 
 def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
@@ -50,12 +78,20 @@ def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
     runup = runup_px / scale
     lo, hi = (bounds[0] + 0.3, bounds[1] - 0.3) if bounds else (-1e9, 1e9)
     start = min(max(x - sign * runup, lo), hi)
-    # (no jumping while positioning: the minimap dot updates in coarse steps, so short walks
-    # often look "stuck" for a moment)
-    c.move_to(start, tol=0.6, timeout=6, stuck_after=1.2, max_jumps=0)
-    c.nudge_to(start, tol=0.5)
-    time.sleep(0.12)
+    exact = c.vision.exact()
     p0 = c.position()
+    if runup_px and exact and p0 and sign * (x - p0[0]) >= runup * 0.8 and lo <= p0[0] <= hi:
+        # a running jump with room behind us already: run from here, no stop at the start
+        # spot first (walk-stop-nudge-run looked like the bot hesitating before every jump)
+        pass
+    else:
+        # (no jumping while positioning: the minimap dot updates in coarse steps, so short
+        # walks often look "stuck" for a moment)
+        c.move_to(start, tol=0.4 if exact else 0.6, timeout=6, stuck_after=1.2, max_jumps=0)
+        if not exact or abs((c.position() or (start,))[0] - start) > 0.4:
+            c.nudge_to(start, tol=0.5)
+        time.sleep(0.05 if exact else 0.12)
+        p0 = c.position()
     if p0 is None:
         return None, None
     jump = c.keys["jump"]
@@ -65,11 +101,17 @@ def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
             c.down(direction)
             held = True
             deadline = time.time() + 3.0
+            # jump this far before the spot: the reading is a frame old and the key takes a
+            # frame to land - ~0.04 s at a run. (Minimap dot alone: it lags anyway, -0.15.)
+            edge = (hi if sign > 0 else lo) if bounds else None
             while time.time() < deadline:
                 c.down(direction)
-                p = c.position()
-                if p and sign * (p[0] - x) >= -0.15:
+                # jump where we'll be when the key takes effect (exact position + speed)
+                p = c.vision.player_ahead(LEAP_LEAD_S) if exact else c.position()
+                if p and sign * (p[0] - x) >= (0 if exact else -0.15):
                     break
+                if p and edge is not None and sign * (edge - p[0]) <= EDGE_GUARD:
+                    break                        # about to run off the floor: jump now
                 time.sleep(0.008)
         elif hold != 0:
             c.down(direction)
@@ -78,6 +120,7 @@ def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
         p0 = c.position() or p0
         c.down(jump)
         path = [(0.0, p0[0], p0[1])]
+        ref_y = p0[1]
         released_jump = False
         last_change = 0.0
         while time.time() - t0 < 3.0:
@@ -95,8 +138,8 @@ def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
             p = c.position()
             if p and (abs(p[0] - path[-1][1]) > 0.01 or abs(p[1] - path[-1][2]) > 0.01):
                 # the minimap dot only updates every ~0.1-0.2 s, in steps: keep the changes
-                if abs(p[1] - path[-1][2]) > 0.01:
-                    last_change = t              # height changes only: with the direction
+                if abs(p[1] - ref_y) > 0.12:     # (an exact height wobbles a px or so)
+                    last_change, ref_y = t, p[1]  # height changes only: with the direction
                 path.append((round(t, 3), p[0], p[1]))   # held it keeps walking after landing
             # landed = the height hasn't changed for 0.35 s (longer than it holds still
             # mid-air, e.g. at the top of the jump)
@@ -158,25 +201,43 @@ def predict(v, dy):
     return abs(xs[-1]) + abs(v["vx_end"]) * (t - ts[-1])
 
 
+def _flat_stretch(q, tol=0.15):
+    """(x0, x1) of the widest part of floor q that is level to within tol minimap px."""
+    import numpy as np
+    xs = np.arange(q.x0, q.x1 + 1e-6, 0.25)
+    ys = [q.level_at(x) for x in xs]
+    best, i = (q.x0, q.x0), 0
+    for i in range(len(xs)):
+        j = i
+        while j + 1 < len(xs) and abs(ys[j + 1] - ys[i]) <= tol:
+            j += 1
+        if xs[j] - xs[i] > best[1] - best[0]:
+            best = (float(xs[i]), float(xs[j]))
+    return best
+
+
 def calibrate(c, explorer, scale, log=print, only=None):
     """Measure every jump variant on the widest flat platform at hand. ~2-3 minutes."""
     room = 300 / scale                        # minimap px of floor needed (a running jump + run-up)
     p, cur = explorer.here()
-    if cur is None or cur.x1 - cur.x0 < room:
+    flat = lambda q: _flat_stretch(q)
+    if cur is None or flat(cur)[1] - flat(cur)[0] < room:
         costs = explorer.graph.costs_from(cur) if cur else {}
-        wide = [q for q in explorer.graph.platforms if q.confirmed and q.id in costs
-                and q.x1 - q.x0 >= room and not q.profile[1:]]
+        wide = [q for q in explorer.graph.platforms if q.confirmed and (q.id in costs or cur is None)
+                and flat(q)[1] - flat(q)[0] >= room]
         if not wide:
-            log(f"calibrate: need a flat platform at least {room:.0f} minimap px wide - none known nearby")
+            log(f"calibrate: need a flat floor at least {room:.0f} minimap px wide - none known nearby")
             return None
-        q = min(wide, key=lambda q: costs[q.id])
-        log(f"calibrate: going to platform {q.id} (x {q.x0:.0f}-{q.x1:.0f}) for room to jump")
+        q = min(wide, key=lambda q: costs.get(q.id, 1e9))
+        a, b = flat(q)
+        log(f"calibrate: going to platform {q.id} (flat from x {a:.0f} to {b:.0f}) for room to jump")
         if not explorer.travel(q):
             log("calibrate: couldn't get there")
             return None
         p, cur = explorer.here()
+    x0, x1 = flat(cur)            # (only the flat part: on a slope the landing height differs)
     log(f"calibrate: measuring {len(VARIANTS)} kinds of jump on platform {cur.id} "
-        f"(x {cur.x0:.0f}-{cur.x1:.0f}), {REPS} each way")
+        f"(flat from x {x0:.0f} to {x1:.0f}), {REPS} each way")
     phys = load() or {}
     variants = {}
     for name, (runup_px, _) in VARIANTS.items():
@@ -194,13 +255,13 @@ def calibrate(c, explorer, scale, log=print, only=None):
             sign = 1 if direction == "right" else -1
             # take off near one end so there's room to land toward the other
             # (2.5 px in from the ends: the learned ends are often right against a wall)
-            x = (cur.x0 + 2.5 + runup) if sign > 0 else (cur.x1 - 2.5 - runup)
-            p0, path = leap(c, name, direction, x, scale, bounds=(cur.x0, cur.x1))
+            x = (x0 + 2.5 + runup) if sign > 0 else (x1 - 2.5 - runup)
+            p0, path = leap(c, name, direction, x, scale, bounds=(x0, x1))
             explorer.settle(timeout=1.0)
             if not path or len(path) < 3:
                 continue
             end = path[-1]
-            if abs(end[2] - p0[1]) > 0.6 or not (cur.x0 - 0.5 <= end[1] <= cur.x1 + 0.5):
+            if abs(end[2] - p0[1]) > 0.6 or not (x0 - 0.5 <= end[1] <= x1 + 0.5):
                 log(f"  {name} {direction}: didn't land back on the platform - not counted")
                 continue
             paths.append([(t, p0[0] + sign * (px - p0[0]), py) for t, px, py in path])
@@ -226,7 +287,7 @@ def save_partial(phys, variants, log=print):
     phys["variants"] = {**phys.get("variants", {}), **variants}
     phys["calibrated_at"] = time.strftime("%Y-%m-%d %H:%M")
     save(phys)
-    log(f"calibrate: saved {len(variants)} jump measurements to {PHYS.name}")
+    log(f"calibrate: saved {len(variants)} jump measurements to {_character_phys().name}")
     return phys
 
 

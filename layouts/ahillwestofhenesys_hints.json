@@ -1,0 +1,14 @@
+{
+ "platforms": {},
+ "moves": [],
+ "ropes": [
+  {
+   "x": 100.8,
+   "verdict": "ok"
+  },
+  {
+   "x": 106.3,
+   "verdict": "ok"
+  }
+ ]
+}

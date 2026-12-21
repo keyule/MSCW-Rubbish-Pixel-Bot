@@ -117,6 +117,11 @@ class World:
         self.y = b[1]
 
     def step(self, dt):
+        # the attack key held down (hunt's fight_target, get21.fight): the game swings again by
+        # itself as each swing ends
+        if "ctrl" in self.held and CLOCK.t >= getattr(self, "next_swing", 0.0):
+            self.next_swing = CLOCK.t + 0.6
+            self.swing()
         t = CLOCK.t
         if t >= self.fall_until:
             d = (1 if "right" in self.held else 0) - (1 if "left" in self.held else 0)
@@ -210,6 +215,12 @@ class Vision:
     def player(self, frame=None):
         return (round(self.w.x, 1), round(self.w.y, 1))
 
+    def exact(self):
+        return False
+
+    def y_still(self, span=0.25):
+        return True                      # (the fake dot is never mid-fall when read)
+
 
 class Controller:
     HOP_MIN_LEFT = 14.0
@@ -233,7 +244,11 @@ class Controller:
     def check_stop(self):
         pass
 
+    slide_s = None
+
     def down(self, k):
+        if k == "ctrl":
+            self.w.held.add(k)
         if k in ("left", "right"):
             self.w.held.discard("left" if k == "right" else "right")
             self.w.held.add(k)
@@ -257,7 +272,9 @@ class Controller:
         CLOCK.sleep(0.05)
 
     def hold_swing(self):
-        self.swing()
+        self.w.held.add("ctrl")              # (World.step swings while it's held)
+        self.w.next_swing = CLOCK.t + 0.6
+        self.w.swing()
         return "ctrl"
 
     def attack(self, times=1):
@@ -336,8 +353,8 @@ def build(map_key, wz_id, floors, minutes, knock_every, seed, attack_range):
             if abs(q.level_at(mx) - my) < 3:
                 spawns.append((mx, q))
 
-    import explore, hunt
-    for mod in (explore, hunt, mapgraph, worldmap):
+    import explore, hunt, get21
+    for mod in (explore, hunt, mapgraph, worldmap, get21):
         mod.time = fake_time
 
     # the explorer, on the real graph, without the learned-map files

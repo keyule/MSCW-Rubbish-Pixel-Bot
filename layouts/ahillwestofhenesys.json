@@ -115,7 +115,8 @@
    "rope_bottom": 93.0,
    "dead": false,
    "tries": 0,
-   "det_missed": 31
+   "det_missed": 31,
+   "jg_miss": 1
   },
   {
    "seen": false,
@@ -130,8 +131,9 @@
    "top_exit": false,
    "rope_top": 60.4,
    "rope_bottom": 77.7,
-   "dead": true,
-   "note": "game data: ends in mid-air at the top"
+   "dead": false,
+   "note": "game data: ends in mid-air at the top",
+   "tries": 0
   },
   {
    "seen": false,
@@ -181,7 +183,10 @@
    "dead": false,
    "tries": 0,
    "det_missed": 32,
-   "det_seen": 3
+   "det_seen": 3,
+   "jg_ok": 1,
+   "jg_miss": 0,
+   "x_caught": 111.2
   },
   {
    "seen": false,
@@ -250,7 +255,8 @@
    "rope_bottom": 89.6,
    "dead": false,
    "tries": 0,
-   "det_missed": 114
+   "det_missed": 114,
+   "jg_miss": 2
   },
   {
    "seen": false,
@@ -265,8 +271,9 @@
    "top_exit": false,
    "rope_top": 23.0,
    "rope_bottom": 47.7,
-   "dead": true,
-   "note": "game data: ends in mid-air at the top"
+   "dead": false,
+   "note": "game data: ends in mid-air at the top",
+   "tries": 0
   },
   {
    "seen": false,
@@ -281,8 +288,9 @@
    "top_exit": false,
    "rope_top": 26.7,
    "rope_bottom": 36.4,
-   "dead": true,
-   "note": "game data: ends in mid-air at the top"
+   "dead": false,
+   "note": "game data: ends in mid-air at the top",
+   "tries": 0
   },
   {
    "seen": false,
@@ -300,7 +308,9 @@
    "dead": false,
    "tries": 0,
    "det_missed": 20,
-   "det_seen": 2
+   "det_seen": 2,
+   "jg_ok": 1,
+   "jg_miss": 0
   }
  ],
  "dead_ends": [],
@@ -308,5 +318,7 @@
  "minimap_size": [
   228,
   130
- ]
+ ],
+ "map_dx": 0.7,
+ "map_dx_n": 1
 }

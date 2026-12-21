@@ -16,7 +16,10 @@
    "rope_top": 19.6,
    "rope_bottom": 46.9,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 22,
+   "jg_miss": 2,
+   "x_caught": 4.46
   },
   {
    "seen": false,
@@ -88,5 +91,7 @@
  "minimap_size": [
   155,
   75
- ]
+ ],
+ "map_dx": 1.02,
+ "map_dx_n": 3
 }

@@ -26,7 +26,9 @@ import mapgraph
 import moves
 from controller import Controller, NotFocused, Stopped
 from detect import Detection, Detector, YoloDetector, monster_bars
-from explore import Explorer
+import get21 as _get21            # get21's movement (staircases in one run, jumping up against
+_get21._install_explorer()        # a wall, learning to take off further back) and its fighting
+from explore import Explorer      # (fight_target) - the main bot uses both since 2026-12-19
 import alert
 from watch import Watcher
 from nav import SCREEN_PER_MM, Navigator
@@ -53,6 +55,7 @@ REVIEW_CAP = 400      # frames kept in dataset_raw/review for labelling (python 
                       # dataset_raw/review): the detector's mistakes, to retrain it on
 LOCK_MAX = 25.0       # seconds on one monster without a kill before giving up on it
 LOCK_RADIUS = 90      # screen px around its last position to find the locked monster again
+BLOCK_NEAR = 8.0     # minimap px: a blocked side (wall, floor end) counts while we're this near
 HIT_KEEP = 2.0        # s after hitting the locked monster during which we don't switch away
 SURE_NEW_KIND = 0.7   # a never-killed kind counts once the detector is this sure of it
 SURE_SIGHTINGS = 8
@@ -136,6 +139,57 @@ MP_POTION_AT = 0.35   # MP below this: drink an MP potion (settings "mp_potion_k
 
 class LowHP(RuntimeError):
     pass
+
+
+class _HunterRun:
+    """What get21.fight() reads (the "run" of a get21 stage), from the hunter: controller,
+    detector, Stop, the potions it may drink mid-fight and the skill rules (Monsters tab)."""
+    rule_default = "skill"           # (Monsters tab: unlisted monsters get the skill)
+    use_profile = False
+
+    def __init__(self, h):
+        self.h, self.c, self.det, self.log = h, h.c, h.d, print
+
+    def stopped(self):
+        ev = getattr(self.c, "stop_event", None)       # (the hunter keeps Stop on its controller)
+        return ev is not None and ev.is_set()
+
+    def player(self, f):
+        p = self.h.d.player(f)
+        return (p[0], p[1]) if p else None
+
+    def dead_hook(self, f):
+        pass                         # (the hunter's own death check runs every tick)
+
+    def target_ok(self, screen_x, px):
+        return self.h.fight_target_ok(screen_x, px)
+
+    def kills(self):
+        """Kills so far by the game's "EXP" messages (the pickup-message reader), or None if
+        it can't read them - then fight() goes by sight alone."""
+        L = getattr(self.h, "loot", None)
+        if L is None or not getattr(L, "ok", False) or getattr(L, "_ocr", None) is None:
+            return None
+        return L.exp_events
+
+    @property
+    def hp_pot(self):
+        h = self.h
+        if h.potion_key and time.time() >= h.pots_out_until:
+            return (h.potion_key, h.hp_potion_at)
+        return None
+
+    @property
+    def mp_pot(self):
+        h = self.h
+        if h.mp_potion_key and time.time() >= getattr(h, "mp_pots_out_until", 0):
+            return (h.mp_potion_key, h.mp_potion_at)
+        return None
+
+    @property
+    def skill(self):
+        k = (self.c.keys.get("skill") or "").strip()
+        return (k, self.h.mob_rules) if k else None
 
 
 class Hunter:
@@ -1636,6 +1690,68 @@ class Hunter:
         self.level_since = now
         return True
 
+    def fight_target(self, m, px, mm):
+        """Fight monster m to the end with get21's fight loop (replaced engage() 2026-12-19):
+        walk in with the arrow held and let go where it'll be in reach, hold the attack key
+        while it's alive, follow it through knock-backs by the detector and its HP bar, and
+        call it dead when both are gone or the bar reads empty. Blocking (up to ~12 s); the
+        live view and the bars are kept up to date meanwhile."""
+        self.stop_moving()
+        self.attack_with(m.name)
+        pu = getattr(self, "_pu", None)
+        if pu is None:
+            pu = self._pu = _get21.Puncher(self.c)
+        pu.facing, pu.last_dx = self.facing, None
+        run = getattr(self, "_fight_run", None)
+        if run is None:
+            run = self._fight_run = _HunterRun(self)
+        end = getattr(self, "_fight_end", 0.0)
+        run.gap_before = time.time() - end if time.time() - end < 5 else None
+        swings, why = _get21.fight(run, m, pu, self.attack_range, log=print,
+                                   on_look=self._fight_look, walk_ok=self._fight_walk_ok)
+        now = self._fight_end = time.time()
+        self.facing = pu.facing
+        self.held = None
+        self.stats["attacks"] += swings
+        self.level_since = now
+        t = self.target
+        if t is not None:
+            t["swings"] = t.get("swings", 0) + swings
+            t["hit"] = now
+        here = self.c.vision.player()
+        if why in ("dead", "bar empty"):
+            # unsure until the EXP bar says so (check_kill credits last_target_name)
+            if here is not None and pu.last_dx is not None and self.n.scale:
+                self.dead_spots.append((here[0] + pu.last_dx / self.n.scale, now, False))
+            self.last_target_name = m.name
+        elif why in ("out of reach", "timeout") and here is not None and pu.last_dx:
+            self.blocked = ("right" if pu.last_dx > 0 else "left", here[0], now + 10)
+        self.target = None
+        return True
+
+    def _fight_look(self, f, me, tx, near):
+        """fight_target's look: keep the app's live view and bars current."""
+        self.hp, self.mp = hp_fraction(f), mp_fraction(f)
+        self.c.mp = self.mp
+        self.view = {"frame": f, "player": me, "mobs": list(near), "loot": [],
+                     "target": (tx, me[1] - 12), "t": time.time()}
+
+    def fight_target_ok(self, screen_x, px):
+        """fight()'s target switching: False for a monster on another chosen floor (stay mode)
+        - the same rule as the hunter's own pick of monsters "on this floor"."""
+        ex, cur = self.explorer, getattr(self, "_here_plat", None)
+        mm = self.c.vision.player()
+        if not ex.on_home(cur) or mm is None or not self.n.scale:
+            return True
+        mp = ex.graph.at(mm[0] + (screen_x - px) / self.n.scale, mm[1])
+        return mp is None or mp is cur or ex.same_home(cur, mp)
+
+    def _fight_walk_ok(self, dx, f):
+        """fight_target walks toward the monster only where the old chase would: not off stay
+        mode's floor, not on into a wall it's been pushing against."""
+        mm = self.c.vision.player(f)
+        return mm is None or self.approach_ok("right" if dx > 0 else "left", mm[0])
+
     WALK_LOOK_ITEM = 260   # screen px: a drop on our level this close stops an explore walk
 
     def rope_look(self):
@@ -2237,8 +2353,13 @@ class Hunter:
             if abs(m.y - (feet - 12 + dy)) >= SAME_LEVEL:
                 continue
             m_plat = self.explorer.graph.at(mm[0] + (m.x - px) / self.n.scale, mm[1] + dy / self.n.scale)
+            # (stay mode: the pieces of our chosen floor - not another chosen floor beside it
+            # unless it's in reach: Northern Top's 30056 and 30054 meet end to end but can't be
+            # walked across, and octopuses on 30054 kept it walking to 30056's end and back)
             if cur_plat is None or m_plat is cur_plat or (m_plat is None and abs(m.x - px) < 120) \
-                    or (self.explorer.on_home(cur_plat) and self.explorer.on_home(m_plat)):   # (stay: one floor, many pieces)
+                    or self.explorer.same_home(cur_plat, m_plat) \
+                    or (self.explorer.on_home(cur_plat) and self.explorer.on_home(m_plat)
+                        and abs(m.x - px) <= self.attack_range + 10):
                 level.append(m)
         ex = self.explorer
         if getattr(ex, "stay_mode", False) and cur_plat is not None:
@@ -2303,10 +2424,16 @@ class Hunter:
                     print(f"  {OFF_HOME_FIGHT:.0f}s off the chosen floor - leaving the monsters here, going back up")
             level, self.target = [], None
         b = self.blocked
-        if b and time.time() < b[2] and abs(mm[0] - b[1]) <= 2:
-            # we couldn't walk any further that way from here (wall, gap): ignore mobs over there
+        if b and time.time() < b[2] and abs(mm[0] - b[1]) <= BLOCK_NEAR:
+            # we couldn't walk any further that way from b[1] (wall, gap, stay mode's floor
+            # end): ignore monsters out of reach from there while we're near it. (Only
+            # while within 2 px of that spot, it looped 20 s at Northern Top's floor end:
+            # stepped 3 px back for a drop, the octopus past the end counted again, walked
+            # back to the end, "0 swings, out of reach", back for the drop...)
             sign = 1 if b[0] == "right" else -1
-            level = [m for m in level if (m.x - px) * sign <= self.attack_range]
+            level = [m for m in level
+                     if (self.to_minimap_x(m.x, px, mm[0]) - b[1]) * sign * self.n.scale
+                     <= self.attack_range]
         # ---- fighting: lock on to one monster and keep hitting it until the EXP bar says
         # it died. A hit monster flinches, gets knocked back, hides behind the character or a
         # damage number: follow it by position instead of dropping it after one hit.
@@ -2395,7 +2522,7 @@ class Hunter:
                                     for it in items)
                 self.view["target"] = (m.x, m.y)
                 self.set_intent(f"fighting a {m.name.replace('_', ' ')}")
-                self.engage(m, px, mm)
+                self.fight_target(m, px, mm)
                 return
             # not visible right now. If a drop lies where it was, it died (the kill just hasn't
             # shown on the EXP bar yet): swinging there would only hit the loot - pick it up.
@@ -2455,7 +2582,7 @@ class Hunter:
             self.target = {"mx": self.to_minimap_x(m.x, px, mm[0]), "last": now, "since": now, "name": m.name}
             self.view["target"] = (m.x, m.y)
             self.set_intent(f"fighting a {m.name.replace('_', ' ')}")
-            if self.engage(m, px, mm):
+            if self.fight_target(m, px, mm):
                 return
 
         if not off_home and self.pick_visible(items, px, feet, mm, cur_plat):

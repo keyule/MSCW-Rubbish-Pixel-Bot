@@ -37,11 +37,22 @@ class Platform:
 
     def level_at(self, x):
         """Player-dot y when standing at x (follows slopes)."""
-        if not self.profile:
+        prof = self.profile
+        if not prof:
             return self.level
-        xs = [a for a, _ in self.profile]
-        ys = [b for _, b in self.profile]
-        return float(np.interp(x, xs, ys)) - DOT_ABOVE_SURFACE
+        # (plain Python: np.interp on one value at a time was most of route planning's time -
+        # ~50,000 calls after every move on Perion)
+        if x <= prof[0][0]:
+            y = prof[0][1]
+        elif x >= prof[-1][0]:
+            y = prof[-1][1]
+        else:
+            y = prof[-1][1]
+            for (xa, ya), (xb, yb) in zip(prof, prof[1:]):
+                if x <= xb:
+                    y = ya if xb == xa else ya + (yb - ya) * (x - xa) / (xb - xa)
+                    break
+        return float(y) - DOT_ABOVE_SURFACE
 
     @property
     def cx(self):
@@ -226,7 +237,8 @@ class MapGraph:
 
     STEP_UP = 7.5      # minimap px a jump can climb (ground-floor steps of ~7 were jumped in tests)
     GAP = 4            # horizontal gap (minimap px) a walk/jump can cross
-    JUMP_UP = 5.5      # straight jump up through a one-way platform above (jump rises ~5 px)
+    JUMP_UP = 4.3      # straight jump up through a one-way platform above: the jump rises
+                       # 74-80 screen px (~4.6-5 px); 5.5 planned jumps that never made it
     JUMP_GAP = 9       # running jump across a gap (minimap px)
     BRIDGE_GAP = 16    # same-height gap worth trying to walk across (bridges aren't grass)
 

@@ -1,4 +1,5 @@
 """Screen capture for MapleStory: window frames, minimap location, player position."""
+import time
 import ctypes
 from ctypes import wintypes
 
@@ -251,10 +252,141 @@ class Vision:
     def _full(self, pos, mm_rgb):
         if pos is None or self.view is None or not self.view.scrolls:
             return pos
+        tr = self.tracker
+        if tr is not None:
+            self.view.screen_k = tr.scale
+            if self.view.screen is None:
+                def screen(tr=tr):
+                    r = tr.raw
+                    return (r[2], tr.stats["resets"]) if r is not None and time.time() - r[0] < 0.2 else None
+                self.view.screen = screen
         dx, dy = self.view.locate(mm_rgb, dot=pos)
         return (pos[0] + dx, pos[1] + dy)
 
+    tracker = None      # screenpos.Tracker: exact x from the screen (set by nav.Navigator)
+
+    def exact(self):
+        """True if positions right now come from the screen, exact to a px or two (not just
+        the minimap dot, which is ~16 screen px a step)."""
+        return bool(self.tracker and self.tracker.exact())
+
+    REACT_S = 0.05      # s from reading a position to a key press showing in the game
+
+    def player_ahead(self, dt=None):
+        """The position predicted dt s ahead (default: the reaction time) from the exact
+        position and speed; the plain position if there's no exact reading."""
+        tr = self.tracker
+        p = tr.ahead(self.REACT_S if dt is None else dt) if tr is not None else None
+        if not p:
+            return self.player()
+        y = self.screen_y()
+        return (p[0] + self.map_dx, p[1] if y is None else y)
+
+    map_dx = 0.0        # minimap px added to x so readings match the game data (nav.Layout)
+
+    # Height from the screen. The minimap dot is too coarse to tell stair steps apart (Perion:
+    # steps 1-2 minimap px apart, and the dot reads the same floor a px higher or lower from
+    # one moment to the next). The screen measures height changes exactly (a jump: 78 px every
+    # time) but not where zero is - so the explorer anchors it whenever the character stands
+    # on a floor it's sure of (anchor_y), and heights are read relative to that.
+    y_ref = None        # (screen world y, minimap y, tracker resets) at the anchor
+    y_why = {}          # counts of why the screen height was or wasn't used (testing)
+    _y_off_since = None # when the screen height and the dot started disagreeing
+    _y_fixed_at = 0.0
+    _y_still_off = None # when it started disagreeing with the character standing still
+
+    def anchor_y(self, y):
+        """The character is standing at minimap height y right now (a known floor)."""
+        tr = self.tracker
+        r = tr.raw if tr is not None else None
+        if r is not None and time.time() - r[0] < 0.15:
+            self.y_ref = (r[2], float(y), tr.stats["resets"])
+
+    def screen_y(self):
+        """Height in minimap px from the screen, or None (no anchor, or the camera reading
+        was lost since - its zero moved - or it disagrees with the dot)."""
+        ref, tr = self.y_ref, self.tracker
+        why = self.y_why
+        if ref is None or tr is None or tr.raw is None:
+            why["no anchor"] = why.get("no anchor", 0) + 1
+            return None
+        if tr.stats["resets"] != ref[2]:
+            why["camera reset"] = why.get("camera reset", 0) + 1
+            self.y_ref = None
+            return None
+        if time.time() - tr.raw[0] > 0.15:
+            why["stale"] = why.get("stale", 0) + 1
+            return None
+        y = ref[1] + (tr.raw[2] - ref[0]) / tr.scale
+        dot = tr.latest[2] if tr.latest else None
+        now = time.time()
+        if dot is not None and abs(y - dot) > 2.0:
+            self.y_last_off = (round(y, 2), dot)
+            view = self.view
+            # (only where the window scrolls up and down: elsewhere - Kerning City scrolls only
+            # sideways - the dot's height is sound and it's the screen height that slipped)
+            if view is not None and getattr(view, "scrolls", False) and getattr(view, "scroll_y", False) \
+                    and now - (self._y_off_since or now) < 20.0:
+                # A minimap that shows a scrolling window of the map: the follower sometimes
+                # puts the window at the wrong height (Perion: the dot jumped 53 px while the
+                # character walked along the ground) - the screen is right. Correct the
+                # follower once it's been off for a moment; give up on the screen if the two
+                # stay apart for 20 s (then it's the screen that slipped).
+                # (only standing still: in the air the dot lags a few px behind, and
+                # "correcting" that shifted the window wrongly)
+                still = self.y_still(span=0.3, px=1.0)
+                if self._y_off_since is None or not still:
+                    self._y_off_since = self._y_off_since or now
+                    self._y_still_off = now if not still else (self._y_still_off or now)
+                elif now - (self._y_still_off or now) >= 0.4 and now - self._y_fixed_at >= 1.0:
+                    ox, oy = view.offset
+                    view.offset = (ox, oy + round(y - dot))
+                    self._y_fixed_at = now
+                    why["fixed the minimap window"] = why.get("fixed the minimap window", 0) + 1
+                why["screen over dot"] = why.get("screen over dot", 0) + 1
+                return y
+            why["off the dot"] = why.get("off the dot", 0) + 1
+            self.y_ref, self._y_off_since, self._y_still_off = None, None, None
+            return None
+        self._y_off_since = self._y_still_off = None
+        why["ok"] = why.get("ok", 0) + 1
+        return y
+
+    def y_exact(self):
+        return self.screen_y() is not None
+
+    def y_still(self, span=0.1, px=2.0):
+        """True if the screen height hasn't changed by more than px over the last span s
+        (standing, or hanging still) - unlike the dot, it shows a landing at once."""
+        tr = self.tracker
+        if tr is None or not tr.raw_hist:
+            return False
+        h = [y for t, y in tr.raw_hist if tr.raw_hist[-1][0] - t <= span]
+        return len(h) >= 3 and tr.raw_hist[-1][0] - tr.raw_hist[0][0] >= span and max(h) - min(h) <= px
+
     def player(self, frame=None):
+        p = self._player(frame)
+        if p is None:
+            return p
+        y = self.screen_y()
+        out = (p[0] + self.map_dx, p[1] if y is None else y)
+        tr = self.__dict__.setdefault("trail", __import__("collections").deque(maxlen=400))
+        now = time.time()
+        if not tr or now - tr[-1][0] >= 0.1:
+            tr.append((now, out[0], out[1]))     # (where it went lately: logged on a fall)
+        return out
+
+    def recent(self, secs=6.0):
+        """[(s ago, x, y)] positions read over the last secs, oldest first."""
+        now = time.time()
+        return [(now - t, x, y) for t, x, y in getattr(self, "trail", ()) if now - t <= secs]
+
+    def _player(self, frame=None):
+        tr = self.tracker
+        if tr is not None and self.minimap is not None:
+            p = tr.pos()
+            if p is not None:
+                return p
         if frame is None and self.minimap is not None:
             # Fast path: grab only the minimap area.
             l, t, _, _ = window_rect(self.hwnd)

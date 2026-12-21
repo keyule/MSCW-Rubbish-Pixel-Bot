@@ -64,7 +64,9 @@
    "rope_top": 45.1,
    "rope_bottom": 57.6,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 1,
+   "jg_miss": 0
   },
   {
    "seen": false,
@@ -160,7 +162,10 @@
    "rope_top": 60.5,
    "rope_bottom": 73.1,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 16,
+   "jg_miss": 0,
+   "x_caught": 194.6
   },
   {
    "seen": false,
@@ -256,7 +261,10 @@
    "rope_top": 64.8,
    "rope_bottom": 74.7,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 4,
+   "jg_miss": 0,
+   "x_caught": 237.76
   },
   {
    "seen": false,
@@ -352,7 +360,10 @@
    "rope_top": 92.8,
    "rope_bottom": 106.6,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 1,
+   "jg_miss": 1,
+   "x_caught": 119.8
   },
   {
    "seen": false,
@@ -440,5 +451,7 @@
  "minimap_size": [
   210,
   132
- ]
+ ],
+ "map_dx": 0.98,
+ "map_dx_n": 2
 }

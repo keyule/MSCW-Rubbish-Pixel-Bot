@@ -40,5 +40,7 @@
  "minimap_size": [
   210,
   74
- ]
+ ],
+ "map_dx": 0.0,
+ "map_dx_n": 0
 }

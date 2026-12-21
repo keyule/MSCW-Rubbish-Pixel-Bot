@@ -63,6 +63,7 @@ REST_MAX_UNTRIED = 6   # rest spots: at most this many never-tried moves on the 
                        # bot resting in the middle of the fight with "no safe platform known")
 REST_TRIP_MAX = 15.0   # seconds of travel: rest spots further than this only as a last resort
 SWEEP_LEG = 6.0        # minimap px walked per step when sweeping a platform
+RUN_INTO_MOVE = 8.0    # minimap px before a running move where a walk hands over to it, moving
 STAY_WAIT = 8.0        # s: stay mode waits this long on a floor that's all in view, then the next
 SWEEP_SEEN_MARGIN = 80  # screen px: the sweep ends once its far point is this far inside the view
 MAX_MOVES = 8          # moves toward one target before giving up on it for now
@@ -322,22 +323,129 @@ class Explorer:
     def settle(self, timeout=2.5):
         """After a move: wait until the character stands still, feeding the map as we go."""
         end = time.time() + timeout
-        last, steady = None, 0
+        last, since = None, None
         while time.time() < end:
             p = self.n.pos()
             self.observe(p)
+            now = time.time()
             if p and last and abs(p[1] - last[1]) <= 0.3 and abs(p[0] - last[0]) <= 0.3:
-                steady += 1
-                if steady >= 3:
+                # height is the minimap dot's even with an exact x, and at the top of a jump
+                # the dot holds still ~0.15 s: 0.12 s of stillness ended this mid-air (the next
+                # move then started from the floor below). Sideways an exact x shows a stop
+                # at once, so only height needs the longer wait.
+                if since is None:
+                    since = now
+                # (with height from the screen a landing shows at once)
+                if now - since >= (0.08 if self.c.vision.y_exact() and self.c.vision.y_still() else 0.22):
                     break
             else:
-                steady = 0
-            last = p
-            time.sleep(0.08)
+                since = None
+                last = p
+            time.sleep(0.04 if self.c.vision.exact() else 0.08)
 
     def here(self):
         p = self.n.pos()
-        return (p, self.graph.at(*p)) if p else (None, None)
+        if not p:
+            return None, None
+        cur = self.graph.at(*p)
+        v = self.c.vision
+        if cur is None and v.y_ref is not None and v.y_still(span=0.2):
+            # standing still on no floor at all: the screen height's anchor is wrong (tied
+            # while hanging on a rope after a missed grab, say) - go back to the dot
+            tr = v.tracker
+            dot = tr.latest[2] if tr is not None and tr.latest else None
+            alt = self.graph.at(p[0], dot) if dot is not None else None
+            if alt is not None:
+                v.y_ref = None
+                v.y_why["dropped: on no floor"] = v.y_why.get("dropped: on no floor", 0) + 1
+                p, cur = (p[0], dot), alt
+        view = getattr(v, "view", None)
+        scrolls = view is not None and getattr(view, "scrolls", False)
+        if v.y_still(span=0.25):
+            seen = self._floor_from_screen(p, cur)
+            if seen is not None:
+                p, cur = seen
+                if scrolls:
+                    view.screen_locked = True
+            elif scrolls:
+                if cur is not None:
+                    view.screen_locked = True
+                elif self.n.on_climbable(p) is None:
+                    view.screen_locked = False     # standing on nothing: the reading is wrong
+        self._anchor_height(p, cur)
+        return p, cur
+
+    SCREEN_FLOOR_EVERY = 3.0      # s between checks of the floor against the screen when sure
+
+    def _floor_from_screen(self, p, cur):
+        """Standing still: ask the screen which floor this is (screenfloor.py) when the reading
+        isn't confirmed, is on no floor, or every few s. If it clearly disagrees, correct the
+        height (the minimap window's offset and the screen height's anchor) and return the new
+        (p, cur); else None."""
+        v = self.c.vision
+        tr = getattr(v, "tracker", None)
+        if tr is None or tr.last_tag is None or tr.raw is None or time.time() - tr.raw[0] > 0.15:
+            return None
+        view = getattr(v, "view", None)
+        unsure = cur is None or (view is not None and getattr(view, "scrolls", False)
+                                 and not view.screen_locked) or not v.y_exact()
+        now = time.time()
+        if now - getattr(self, "_sf_at", 0.0) < (0.5 if unsure else self.SCREEN_FLOOR_EVERY):
+            return None
+        self._sf_at = now
+        ff = getattr(self, "_sf", None)
+        key = (self.n.scale, tuple((q.id, q.x0, q.x1) for q in self.graph.platforms))
+        if ff is None or ff[0] != key:                   # (per map, not per graph rebuild)
+            import screenfloor
+            ff = self._sf = (key, screenfloor.FloorFinder(self.graph.platforms, self.n.scale))
+        # Where the minimap doesn't scroll up and down its dot's height is sound to a px or
+        # two: then the screen only picks between floors that close (stair steps). In Kerning
+        # City the buildings' window rows fooled it into "correcting" 60 px up, then back.
+        near_y = None
+        if view is None or not getattr(view, "scrolls", False) or not getattr(view, "scroll_y", False):
+            near_y = tr.latest[2] if tr.latest else p[1]
+        F = ff[1].verdict(v.frame(), tr.last_tag, p[0], v.minimap, near_y=near_y)
+        if F is None:
+            return None
+        lv = F.level_at(min(max(p[0], F.x0), F.x1))
+        if cur is not None and cur.id == F.id and abs(p[1] - lv) <= 0.6:
+            return None                                  # agrees
+        dot = tr.latest[2] if tr.latest else None
+        if view is not None and getattr(view, "scrolls", False) and dot is not None:
+            ox, oy = view.offset
+            view.offset = (ox, oy + (lv - dot))
+            sl = view._s_last
+            if sl is not None:
+                view._s_last = (sl[0], sl[1], oy + (lv - dot), sl[3])
+        v.anchor_y(lv)
+        self.log(f"  the screen shows we're on floor {F.id} (height {lv:.1f}), "
+                 f"not {cur.id if cur else 'nothing'} (height read {p[1]:.1f}) - corrected")
+        return (p[0], lv), F
+
+    # how far apart (minimap px) floors at the same x must be for the dot alone to say which
+    # one we're on: it wobbles a px, so 3+ (the stairs in Perion are 1-2 apart)
+    ANCHOR_CLEAR = 3.0
+
+    def _anchor_height(self, p, cur):
+        """Standing on a floor: tie the screen's exact height to it (capture.Vision.anchor_y).
+        With an anchor, re-tie it each time we stand on a floor, so it can't drift. Without
+        one, only where the floor is unmistakable: no other floor within ANCHOR_CLEAR."""
+        v = self.c.vision
+        if cur is None or not v.y_still() or getattr(v, "tracker", None) is None:
+            return
+        tr = v.tracker
+        if tr.hist and abs(tr.velocity() or 0.0) > 0.5:
+            return                                        # walking: may be on a slope edge
+        lvl = cur.level_at(min(max(p[0], cur.x0), cur.x1))
+        if v.y_exact():
+            if abs(p[1] - lvl) <= 0.6:
+                v.anchor_y(lvl)
+            return
+        others = [q for q in self.graph.platforms if q is not cur
+                  and q.x0 - 0.5 <= p[0] <= q.x1 + 0.5
+                  and abs(q.level_at(p[0]) - lvl) < self.ANCHOR_CLEAR]
+        if not others and abs(p[1] - lvl) <= 1.2:
+            v.anchor_y(lvl)
 
     def climbable_here(self, cur):
         """A verified rope/ladder from this platform that leads to solid ground (for resting:
@@ -1194,9 +1302,15 @@ class Explorer:
         if not legs and abs(xs[0] - pos[0]) <= 2 * SWEEP_LEG:
             return None                   # just a short step to a move's start: as before
         target_x = xs[end]
+        self.log(f"    walking from x={pos[0]:.1f} on {cur.id} toward x={target_x:.1f} - route: "
+                 + ", ".join(f"{k} {q.id} at {x:.1f}" for q, (k, x) in route[:4]))
         self.c.move_to(target_x, tol=1.0, timeout=8 + abs(target_x - pos[0]) * 0.3, on_tick=self.walk_tick)
         p, now_on = self.here()
         if self.c.interrupted or now_on is None:
+            if now_on is None and not self.c.interrupted:
+                tr = self.c.vision.recent(4.0) if hasattr(self.c.vision, "recent") else []
+                self.log("    the walk ended in the air - last 4 s (s ago: x,y): " + "  ".join(
+                    f"{a:.1f}:{x:.1f},{y:.1f}" for a, x, y in tr[::3]))
             return True                   # (a monster ahead / mid-air: carry on next tick)
         # the walks that got us here worked
         ids = [q.id for _, q, _ in legs]
@@ -1208,8 +1322,20 @@ class Explorer:
             self.log(f"  can't walk toward x={target_x:.1f} from x={pos[0]:.1f} - blocked")
             self._missed(cur, legs[0][1], "walk")
             self.rebuild()
+            return True
+        elif legs and now_on.id != cur.id:
+            # ended on a floor that isn't on the way (walked off an edge and fell): that walk
+            # doesn't go where planned. (This used to say "walked ... in one go" anyway and
+            # record nothing - on Perion's stairs the bot walked off the same edge for minutes.)
+            self.log(f"  walking {cur.id} -> {legs[0][1].id} ended on {now_on.id} - "
+                     f"remembered that this walk doesn't get there")
+            self.world.record(cur.id, legs[0][1].id, "walk", legs[0][2], False)
+            self._missed(cur, legs[0][1], "walk")
+            self.rebuild()
+            return True
         if legs:
             onto = end >= len(legs)               # (also walked to where the next move starts)
+            ids = ids[:ids.index(now_on.id) + 1] if now_on.id in ids else ids
             self.log(f"  walked {' -> '.join([str(cur.id)] + [str(i) for i in ids])} in one go"
                      + (f", on to x={target_x:.1f} for the next move" if onto else ""))
         return True
@@ -1233,12 +1359,39 @@ class Explorer:
             if ropes:
                 x = min(ropes, key=lambda r: abs(r - x))
         pos = self.n.pos()
-        if pos and abs(x - pos[0]) > 2 * SWEEP_LEG:
+        walk_x = x
+        if kind == "climb" and pos and self.n.jump_grab_rope(x) is not None:
+            # a climb is done by running at the rope and jumping onto it: walk to where that
+            # run starts, not right under the rope
+            walk_x = self.n.jump_grab_start(x, pos, (cur.x0, cur.x1))
+            walk_x = x if walk_x is None else walk_x
+        tick = getattr(self, "walk_tick", None)
+        if pos and tick is not None and self.c.vision.exact():
+            # a move done at a run (a running leap, a jump onto a rope) with us heading its way
+            # already: walk up to it (looking for monsters as usual) and go straight into the
+            # move - no stop, settle and fresh start in between, which looked like a pause
+            run_dir = None
+            if kind.startswith("leap_") and kind.endswith("_run"):
+                s_ = 1 if "_right_" in kind else -1
+                run_dir = s_ if s_ * (x - pos[0]) > 0 else None
+            elif kind == "climb" and walk_x == pos[0]:
+                run_dir = 1 if x > pos[0] else -1      # (jump_grab_start said: run from here)
+            if run_dir is not None and abs(x - pos[0]) > RUN_INTO_MOVE + 2:
+                near = x - run_dir * RUN_INTO_MOVE
+                self.c.move_to(near, tol=1.0, timeout=8 + abs(near - pos[0]) * 0.3, on_tick=tick,
+                               brake=False)
+                if self.c.interrupted:
+                    return True                    # (a monster ahead: the hunter's turn)
+                pos = self.n.pos() or pos
+                walk_x = x if kind != "climb" else pos[0]
+        if pos and abs(walk_x - pos[0]) > 2 * SWEEP_LEG:
+            x_move, x = x, walk_x
             # far from where the move starts: walk one short leg toward it and hand back to
             # the hunter (HP checks, fighting) - the move carries on next tick. With a walk
             # tick (travelling: it looks for monsters with the key held) it's one smooth walk
             # all the way instead - legs with a settle after each were a walk-stop-walk
             tick = getattr(self, "walk_tick", None)
+            self.log(f"    walking from x={pos[0]:.1f} toward x={x:.1f} for the {kind} at {x_move:.1f}")
             if tick is not None:
                 self.c.move_to(x, tol=1.0, timeout=8 + abs(x - pos[0]) * 0.3, on_tick=tick)
                 self.settle(timeout=0.5)
@@ -1253,6 +1406,7 @@ class Explorer:
                 # route is given up instead of walked at forever (it looped silently at the far
                 # left of The Forest South of Ellinia)
                 self.log(f"  can't walk toward x={x:.1f} from x={pos[0]:.1f} - blocked")
+            x = x_move                            # (the move's own spot, for the record)
             p_now, now_on = self.here()
             fell = now_on is not None and now_on.id not in (cur.id, nxt.id)
             if fell and p_now and self.world.fixed:
@@ -1266,6 +1420,17 @@ class Explorer:
                 # Kerning City Middle Forest II dropped the bot onto 11 nine times in a row
                 self.log(f"  fell onto platform {now_on.id} on the way to the {kind} {cur.id} -> "
                          f"{nxt.id} at x={x:.1f} - counting it as failed")
+                tr = self.c.vision.recent(6.0) if hasattr(self.c.vision, "recent") else []
+                if tr:
+                    self.log("    last 6 s (s ago: x,y): " + "  ".join(
+                        f"{a:.1f}:{x:.1f},{y:.1f}" for a, x, y in tr[::3]))
+                try:
+                    import controller
+                    ks = controller.recent_keys(6.0, skip=(self.c.keys.get("pickup"),))
+                    self.log("    keys, last 6 s (s ago, v = down, ^ = up): " + "  ".join(
+                        f"{a:.2f}{'v' if d else '^'}{k}" for a, k, d in ks))
+                except Exception:
+                    pass
                 self.world.record(cur.id, nxt.id, kind, x, False)
                 self.rebuild()
             return True
@@ -1287,7 +1452,10 @@ class Explorer:
                 return False
             self.n.get_off_climbable()
         elif kind == "jump_up":
-            self.n.jump_up_at(x, bounds=bounds, verbose=False)
+            # anywhere under the overlap works, kept 0.6 px clear of either floor's end
+            zone = (max(cur.x0, nxt.x0) + 0.6, min(cur.x1, nxt.x1) - 0.6)
+            self.n.jump_up_at(x, bounds=bounds, verbose=False,
+                              zone=zone if zone[1] > zone[0] else None)
         elif kind in ("jump_left", "jump_right"):
             side = kind.split("_")[1]
             gap = (nxt.x0 - cur.x1) if side == "right" else (cur.x0 - nxt.x1)
@@ -1303,7 +1471,11 @@ class Explorer:
                 self.n.jump_across(x, side, bounds=bounds, verbose=False, lead=lead)
         elif kind.startswith("leap_"):
             _, side, name = kind.split("_", 2)
-            moves.leap(self.c, name, side, x, self.n.scale, bounds=bounds)
+            p0, _path = moves.leap(self.c, name, side, x, self.n.scale, bounds=bounds)
+            if p0:
+                off = (p0[0] - x) * (1 if side == "right" else -1)
+                self.log(f"    took off at x={p0[0]:.1f} (planned {x:.1f}: "
+                         f"{abs(off):.1f} px {'late' if off > 0 else 'early'})")
         elif kind.startswith("ropejump_"):
             # jump at a rope hanging beside this floor, Up held to grab it, then climb up
             _, side, name = kind.split("_", 2)
@@ -1312,9 +1484,14 @@ class Explorer:
             self.n.get_off_climbable()
         elif kind == "ropechain":
             xs = self.graph.chains.get((cur.id, nxt.id)) or [x]
-            self.log(f"  rope chain: {' -> '.join(f'{r:.0f}' for r in xs)}")
-            self.n.rope_chain(xs, bounds=bounds, log=self.log)
-            self.n.get_off_climbable()
+            land = self.graph.chains.get((cur.id, nxt.id, "land"))
+            self.log(f"  rope chain: {' -> '.join(f'{r:.0f}' for r in xs)}"
+                     + (f", then jump {'right' if land > 0 else 'left'} off the top" if land else ""))
+            ok = self.n.rope_chain(xs, bounds=bounds, log=self.log)
+            if land and ok:
+                self.n.jump_off_rope_top("right" if land > 0 else "left")
+            else:
+                self.n.get_off_climbable()
         elif kind == "descend":
             self.n.descend_at(x, bounds=bounds)
         elif kind == "drop":
@@ -1456,6 +1633,28 @@ class Explorer:
             streak[k] = 0
             self.log(f"  {kind} {cur.id} -> {nxt.id} missed {self.STREAK_SKIP}x in a row - "
                      f"trying other ways for {self.SKIP_FOR // 60} min")
+            if "climb" in kind or "rope" in kind or "ladder" in kind:
+                self.doubt_height(f"no rope where floor {cur.id} has one")
+
+    def doubt_height(self, why):
+        """The height reading may be on the wrong floor: forget everything that holds it (the
+        minimap window's position, the screen's height anchor) so the next reads find it afresh.
+        On A Hill West of Henesys the reading said floor 10242 (height 51.5) for 4 minutes while
+        the character stood on 10146, 60 px below - the same width, both flat, so the screen
+        check couldn't tell them apart - and it pressed Up under a rope that wasn't there."""
+        v = self.c.vision
+        view = getattr(v, "view", None)
+        if view is None or not getattr(view, "scroll_y", False):
+            return False                       # the dot's height is sound where it doesn't scroll
+        self.log(f"  {why} - not sure of our height any more: reading it afresh")
+        v.y_ref = None
+        v._y_off_since = v._y_still_off = None
+        view._known = False
+        view.screen_locked = False
+        view._s_last = None
+        view._pic_votes = []
+        self._sf_at = 0.0
+        return True
 
     def _hp(self):
         try:
@@ -1538,6 +1737,11 @@ class Explorer:
         way if that didn't work - never two long attempts while something may be hitting us."""
         self.n.grab_aborted = False
         if self.n.grab_abort():
+            return False
+        # run at it and catch it in the air (nav.jump_grab) - faster than lining up under it
+        if self.n.jump_grab(x, bounds, log=self.log):
+            return True
+        if self.n.grab_aborted or self.n.grab_abort():
             return False
         if self.climb_visible(x, timeout=3.0):
             return True
@@ -1664,6 +1868,13 @@ class Explorer:
 
     def on_home(self, plat):
         return bool(getattr(self, "stay_mode", False) and plat is not None and plat.id in self.home_ids())
+
+    def same_home(self, a, b):
+        """Stay mode: platforms a and b are pieces of the same chosen floor."""
+        h = getattr(self, "home", None)
+        if not getattr(self, "stay_mode", False) or not h or a is None or b is None:
+            return False
+        return any(a.id in f and b.id in f for f in h["floors"])
 
     def off_home(self, plat):
         """Stay mode, home floors known, and standing on a floor that isn't one of them

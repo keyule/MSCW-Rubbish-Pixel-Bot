@@ -12,6 +12,7 @@ recordings/
 templates/nametag*.png
 templates/chair_*.png
 templates/last_character.txt
+layouts/physics_*.json
 templates/_bad_chairs/
 
 # --- game assets: extract them from your own game install --------------------
@@ -41,6 +42,7 @@ yolo11n.pt
 # --- backups of learned maps ------------------------------------------------------
 layouts/_*/
 layouts/map_ids.json
+layouts/*_scratch_world.json
 
 # --- Python -----------------------------------------------------------------------
 __pycache__/

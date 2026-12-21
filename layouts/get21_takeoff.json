@@ -1,0 +1,61 @@
+{
+ "000000041": {
+  "10025,10293,leap_right_run": 2.0,
+  "10133,10165,leap_right_run": 2.0,
+  "10149,10098,leap_left_hopF": 2.0,
+  "10149,10213,leap_right_hop1": 1.0,
+  "10149,10213,leap_right_hop2": 1.0
+ },
+ "000000042": {
+  "10185,10188,leap_right_run": 2.0,
+  "10188,10167,leap_right_run": 3.0,
+  "10048,10052,leap_right_run": 1.0,
+  "10178,10020,leap_right_run": 1.0
+ },
+ "000000050": {
+  "26,76,leap_right_run": 2.0,
+  "20100,20110,leap_left_run": 1.0
+ },
+ "000000060": {
+  "10158,10138,leap_right_hop1": 1.0,
+  "10080,10128,leap_right_run": 1.0
+ },
+ "000001000": {
+  "10240,10235,leap_left_run": 2.0,
+  "10329,10199,leap_left_hop1": 1.0,
+  "10235,10250,leap_right_run": 1.0,
+  "10255,10240,leap_left_run": 3.0,
+  "10235,10230,leap_left_run": 3.0,
+  "10329,10199,leap_left_hopF": 1.0,
+  "10186,10202,leap_right_hop1": 1.0,
+  "10230,10221,leap_left_hop1": 3.0,
+  "10230,10221,leap_left_hopF": 1.0,
+  "10255,10260,leap_right_hop1": 1.0,
+  "10255,10260,leap_right_hopF": 1.0,
+  "10230,10221,leap_left_hop2": 3.0,
+  "10221,10211,leap_left_hop1": 1.0,
+  "10221,10211,leap_left_hopF": 1.0,
+  "10396,10339,leap_right_run": 1.0,
+  "10396,10391,leap_left_run": 1.0,
+  "10376,10367,leap_left_hop1": 1.0,
+  "10271,10273,leap_right_hop1": 1.0,
+  "10235,10250,leap_right_hop1": 1.0,
+  "10271,10273,leap_right_run": 1.0,
+  "10260,10255,leap_left_run": 1.0,
+  "10255,10250,leap_left_run": 1.0
+ },
+ "010004000": {
+  "20046,20063,leap_right_run": 1.0,
+  "20082,20095,leap_left_run": 1.0
+ },
+ "010003081": {
+  "30056,30054,leap_right_hop1": 1.0,
+  "30056,30055,leap_right_run": 2.0,
+  "30056,30054,leap_right_run": 1.0,
+  "30056,30055,leap_right_hop1": 1.0,
+  "30054,30056,leap_left_hop1": 1.0
+ },
+ "010001021": {
+  "10072,10087,leap_left_hop1": 1.0
+ }
+}

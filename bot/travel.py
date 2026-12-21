@@ -220,6 +220,7 @@ def current_map():
     import capture
     from nav import Navigator
     v = capture.Vision()
+    v.no_tracker = True                    # (a one-off look: no screen tracker thread)
     v.player()
     if v.minimap is None:
         raise RuntimeError("can't see the minimap - is a window (this panel?) covering the game?")
@@ -261,14 +262,42 @@ def rope_through(m, portal, min_air=60):
     return min(near, key=lambda r: abs(r["x"] - portal["x"])) if near else None
 
 
+PORTAL_OFFSETS = Path(__file__).resolve().parents[1] / "layouts" / "portal_offsets.json"
+
+
+def _portal_offsets():
+    import json
+    try:
+        return json.loads(PORTAL_OFFSETS.read_text())
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_portal_offset(key, off):
+    import json
+    d = _portal_offsets()
+    d[key] = round(off, 2)
+    try:
+        PORTAL_OFFSETS.write_text(json.dumps(d, indent=1, sort_keys=True))
+    except OSError:
+        pass
+
+
 def enter_portal(c, n, x, log=print, touch=False):
     """Stand on the portal at minimap x and press Up (a touch portal takes you as soon as you
-    walk into it; Up is pressed there too in case it doesn't). True if the map changed."""
+    walk into it; Up is pressed there too in case it doesn't). True if the map changed.
+    Where the minimap is small (16 screen px a minimap px) the portal can sit ~3 px from where
+    the game data puts it: it sweeps out to 3.5 px either side, and remembers what worked."""
     mm = c.vision.minimap
     size = (mm[2] - mm[0], mm[3] - mm[1])
-    for off in (0, 0.5, -0.5, 1.0, -1.0):
-        c.move_to(x + off, tol=0.5, timeout=15)
-        c.nudge_to(x + off, tol=0.4)
+    key = f"{n.wz['id']:09d}@{x:.1f}" if getattr(n, "wz", None) else None
+    offs = [0, 0.5, -0.5, 1.0, -1.0, 1.75, -1.75, 2.5, -2.5, 3.25, -3.25]
+    learned = _portal_offsets().get(key) if key else None
+    if learned is not None:
+        offs = [learned] + [o for o in offs if abs(o - learned) > 0.2]
+    for off in offs:
+        c.move_to(x + off, tol=0.3, timeout=15)
+        c.nudge_to(x + off, tol=0.3)
         time.sleep(0.15)
         if touch and _wait_new_map(c, size, timeout=1.5):
             return True
@@ -276,8 +305,13 @@ def enter_portal(c, n, x, log=print, touch=False):
         time.sleep(0.35)
         c.up("up")
         if _wait_new_map(c, size, timeout=4.0 if off == 0 else 3.0):
+            if key and off != learned and abs(off) >= 0.5:
+                _save_portal_offset(key, off)
+                log(f"  (the portal is {off:+.2f} px off its game-data spot - remembered)")
             return True
         here_now = n.pos()
+        if getattr(c, "slide_s", None) is not None:
+            log(f"  (learned: slides {c.slide_s:.3f} s after letting go, a tap moves {c.tap_px or 0:.2f} px)")
         log(f"  Up at x={x + off:.1f} (standing at {here_now[0] if here_now else '?':.1f}) didn't take the portal - nudging"
             if here_now else f"  Up at x={x + off:.1f} didn't take the portal - nudging")
     return False
@@ -461,9 +495,19 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
     for hop in range(max_hops):
         if stop_event is not None and stop_event.is_set():
             return False
+        # find the minimap afresh on each map: the box from the last one is kept while a dot
+        # shows inside it - after dying on A Split Road (239x68) Southperry's bigger minimap
+        # had one there, so it read as an unknown 239x68 map and the trip back never started
+        if hasattr(c, "vision"):
+            c.vision.minimap = None
         n = Navigator(c)
-        if not n.wz and wzmaps.EXPECT:
-            time.sleep(1.0)                      # the title may still be fading in: read again
+        # the title and minimap may still be fading in (after a portal, or reviving in town:
+        # Southperry's minimap read as 239x68 for a moment and the trip back gave up at once).
+        # Look again a few times over ~5 s
+        for wait in (1.0, 1.5, 2.5):
+            if n.wz:
+                break
+            time.sleep(wait)
             n = Navigator(c)
         if not n.wz:
             log("[travel] can't tell which map this is from the game data - stopping")
@@ -616,7 +660,9 @@ if __name__ == "__main__":
         try:                                     # where are we now? (reads the screen only)
             import types
             from nav import Navigator
-            n = Navigator(types.SimpleNamespace(vision=capture.Vision()))
+            v = capture.Vision()
+            v.no_tracker = True
+            n = Navigator(types.SimpleNamespace(vision=v))
             src = f"{n.wz['id']:09d}" if n.wz else None
         except Exception as ex:
             print("can't read the current map:", ex)

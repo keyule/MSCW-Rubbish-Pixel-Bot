@@ -16,8 +16,13 @@ import numpy as np
 
 SETTINGS = Path(__file__).resolve().parents[1] / "settings.json"
 CHECK_EVERY = 2.5          # s between pop-up checks (OCR runs in its own thread)
+CHAT_AREA = (290, 640, 865, 760)   # game-frame px (x0, y0, x1, y1): chat lines + input line
 WORDS = ("liedetector", "lie detector", "minigamewillstart", "mini-game will start",
-             "increasinglytranslucent", "goto a safe place", "gotoasafeplace")
+             "increasinglytranslucent", "goto a safe place", "gotoasafeplace",
+             # the number test (recordings/maple_20261220_055006): "Question in 18 seconds /
+             # Answer within 10 seconds" counts down first, then "Type the numbers from
+             # SMALLEST TO LARGEST" with a 10 s timer
+             "answerwithin", "questionin", "smallesttolargest", "typethenumbers")
 
 
 def webhook_url():
@@ -77,7 +82,11 @@ def mini_game_on(frame):
     ocr = _ocr_reader()
     if ocr is None:
         return False
-    res, _ = ocr(np.ascontiguousarray(frame[..., ::-1]))
+    img = np.ascontiguousarray(frame[..., ::-1]).copy()
+    # (blank the chat box: other players' lines like "lie detector again lol" stopped the bot
+    # with nothing on screen. The real pop-up sits mid-window, its guide bottom-right - x 890+)
+    img[CHAT_AREA[1]:CHAT_AREA[3], CHAT_AREA[0]:CHAT_AREA[2]] = 0
+    res, _ = ocr(img)
     text = " ".join(t for _, t, sc in res or [] if float(sc) > 0.5).lower()
     squashed = text.replace(" ", "")
     return any(w.replace(" ", "") in squashed for w in WORDS)

@@ -115,6 +115,12 @@ class Detector:
             log(f"character: can't read the name on the status bar - using the last one, {prev}")
             return prev
         name, (x0, y0, x1, y1) = got
+        import difflib                          # (a dropped letter: "SnailFan" read "SnalFan")
+        known = [q.stem[len("nametag_"):] for q in TEMPLATES.glob("nametag_*.png")]
+        if name not in known and known:
+            best = max(known, key=lambda k: difflib.SequenceMatcher(None, k.lower(), name.lower()).ratio())
+            if difflib.SequenceMatcher(None, best.lower(), name.lower()).ratio() >= 0.8:
+                name = best
         try:
             last.write_text(name)
         except OSError:

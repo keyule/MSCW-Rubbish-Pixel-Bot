@@ -464,7 +464,9 @@ class WorldMap:
         e = self.edges.setdefault((a, b, kind), {"x": round(x, 1), "ok": 0, "fail": 0})
         if ok:
             e["ok"] += 1
-            if kind not in ("climb", "descend"):     # ropes don't move: keep the rope's x
+            if kind not in ("climb", "descend") and not kind.startswith("leap_"):
+                # (ropes don't move: keep the rope's x. Measured jumps: keep the planned
+                # take-off spot - see Graph.moves)
                 e["x"] = round(x, 1)
         else:
             e["fail"] += 1
@@ -589,7 +591,12 @@ class Graph:
             # Measured jumps (moves.py): to each side-by-side platform, for every jump variant, the
             # take-off spot whose predicted landing falls deepest inside it. These replace the old
             # one-size "running jump from the edge" guesses.
-            if self.phys and self.scale:
+            if self.phys and self.scale and not self.world.fixed:
+                # (game-data maps: _fixed_moves already placed these with the simulated jumps,
+                # which keep back from the floor's end and need the spots beside to land too.
+                # This rougher search ran after it and overwrote them - East Entrance to
+                # Mushroom Town's hop 10065 -> 10074 taking off 0.3 px from the end walked off
+                # it 9 times in a row on the way to Peter)
                 for q in self.platforms:
                     if q is p or min(p.x1, q.x1) - max(p.x0, q.x0) > 0:
                         continue
@@ -681,6 +688,17 @@ class Graph:
             out[(qid, kind)] = (self.by_id[qid], (kind, best))
         for (a, b, kind), e in self.world.edges.items():          # learned moves win
             if a == p.id and e["ok"] and b in self.by_id:
+                planned = out.get((b, kind))
+                if planned is not None and kind.startswith("leap_") and abs(planned[1][1] - e["x"]) > 1.0:
+                    # a measured jump's take-off spot comes from the physics: a lucky landing
+                    # from somewhere else once moved it there for good. East Entrance to
+                    # Mushroom Town: the run 10101 -> 10052 planned from x=104.4 had been
+                    # learned at 101.4 (lands on the floor below), failed 51 of 58 and the bot
+                    # fell off it again and again on the way to Peter. Keep the planned spot,
+                    # with a fresh record for it.
+                    self.world.edges[(a, b, kind)] = {"x": planned[1][1], "ok": 0, "fail": 0}
+                    self.world.dirty = True
+                    continue
                 out[(b, kind)] = (self.by_id[b], (kind, e["x"]))
         self._moves[p.id] = list(out.values())
         return self._moves[p.id]
@@ -703,6 +721,33 @@ class Graph:
     ROPE_FALL_A, ROPE_FALL_B = 476.0, -19.0
 
     def _fixed_moves(self, p, out):
+        """_fixed_moves_raw, cached on the WorldMap across rebuilds: on a game-data map the
+        floors never change, so the simulated jumps from a floor don't either - but the graph
+        is rebuilt after every move, and re-simulating them made the next route take ~3 s
+        (7 s for all of Perion): a stand-still after every single move."""
+        import json as _json
+        sig = (self.scale, _json.dumps(self.phys, sort_keys=True, default=str)[:4000].__hash__(),
+               tuple(sorted((round(c["x"], 1), round(c["top"], 1), round(c["bottom"], 1)) for c in self.ropes)),
+               tuple(sorted((k[0], k[1]) for k in out)))
+        cache = self.world.__dict__.setdefault("_fixed_moves_cache", {})
+        hit = cache.get((p.id, sig))
+        if hit is None:
+            m0, t0, c0, g0 = dict(self.leap_margin), set(self.tight_leaps), dict(self.chains), dict(self.grab_rope)
+            res = self._fixed_moves_raw(p, out)
+            hit = (res,
+                   {k: v for k, v in self.leap_margin.items() if k not in m0 or m0[k] != v},
+                   self.tight_leaps - t0,
+                   {k: v for k, v in self.chains.items() if k not in c0},
+                   {k: v for k, v in self.grab_rope.items() if k not in g0})
+            cache[(p.id, sig)] = hit
+        res, margins, tight, chains, grabs = hit
+        self.leap_margin.update(margins)
+        self.tight_leaps |= tight
+        self.chains.update(chains)
+        self.grab_rope.update(grabs)
+        return dict(res)
+
+    def _fixed_moves_raw(self, p, out):
         """Moves from p when every floor and wall is known exactly: the shape-based guesses for
         walking, dropping, climbing stay; jumps are replaced by simulated measured jumps (any
         target, even one overhanging p); rope-to-rope chains are added."""
@@ -720,6 +765,20 @@ class Graph:
             # step - the bot walked there and stood still, over and over
             if gap > 0.6 or overlap > 0.6:
                 del out[key]
+        # a drop falls onto the first floor under the spot, not the one the plan picked: on
+        # Perion drops "to the ground" went straight through the small floors in between and
+        # landed on those (9 of 13). Keep a drop only at spots where q is the first floor
+        # below - the one nearest the middle of those - or not at all
+        for key, (q, (kind, x)) in list(out.items()):
+            if kind != "drop":
+                continue
+            lo, hi = max(p.x0, q.x0) + 0.4, min(p.x1, q.x1) - 0.4
+            good = [sx for sx in (lo + i * 0.5 for i in range(int(max(0.0, hi - lo) * 2) + 1))
+                    if self._first_below(p, sx) is q]
+            if not good:
+                del out[key]
+            elif self._first_below(p, x) is not q:
+                out[key] = (q, ("drop", min(good, key=lambda sx: abs(sx - x))))
         # Gap jumps: floors side by side with a gap (or a step up) between their facing ends -
         # what a player does there: run at the edge and jump. Running jump: ~5 px up, ~5 px
         # across. The simulated leaps below may add more precise variants; this one is the
@@ -745,17 +804,42 @@ class Graph:
                 for kind, x, margin in self._leaps_sim(p, q):
                     out[(q.id, kind)] = (q, (kind, x))
                     self.leap_margin[(p.id, q.id, kind)] = margin
+        # A floor right overhead (overlapping by 2+ px, like the steps of Perion's stairs:
+        # ~32 screen px apart, each 5-6 px wide): stand under the middle of the overlap and
+        # jump straight up through it. Sideways hops onto a step that narrow kept landing one
+        # step too high or too low (35 wrong landings in 7 minutes there).
+        stacked = set()
+        for (qid, k), (q, (kind, x)) in out.items():
+            if k == "jump_up" and min(p.x1, q.x1) - max(p.x0, q.x0) >= 2.0:
+                stacked.add(qid)
         sim_to = {qid for (qid, k) in out if k.startswith("leap_")}
-        for key in [k for k in out if k[1] == "jump_up" and k[0] in sim_to]:
+        for key in [k for k in out if k[1] == "jump_up" and k[0] in sim_to and k[0] not in stacked]:
             del out[key]                        # a simulated jump there is better placed
+        for key in [k for k in out if k[0] in stacked and k[1].startswith(("leap_", "jump_left", "jump_right"))]:
+            del out[key]
         for q, xs in self._rope_chains(p):
             self.chains[(p.id, q.id)] = xs
+            out[(q.id, "ropechain")] = (q, ("ropechain", xs[0]))
+        # ...and ropes that end in mid-air beside a ledge: climb to the top, jump off sideways
+        # and land on the ledge (A Hill West of Henesys: the only way up to the Mushroom Garden
+        # door is the rope at x=100.8 then a jump right onto the ledge at 106-117)
+        for q, xs, sign in self._rope_offs(p):
+            if (q.id, "ropechain") in out:
+                continue
+            self.chains[(p.id, q.id)] = xs
+            self.chains[(p.id, q.id, "land")] = sign
             out[(q.id, "ropechain")] = (q, ("ropechain", xs[0]))
         if self.phys and self.scale:
             for q, kind, x, rx in self._rope_grabs(p):
                 out[(q.id, kind)] = (q, (kind, x))
                 self.grab_rope[(p.id, q.id, kind)] = rx
         return out
+
+    def _first_below(self, p, x):
+        """The floor something dropping through p at x lands on: the highest one under it."""
+        lv = p.level_at(x)
+        under = [q for q in self.platforms if q is not p and q.x0 <= x <= q.x1 and q.level_at(x) > lv + 0.5]
+        return min(under, key=lambda q: q.level_at(x)) if under else None
 
     def _landings(self, p, name, sign, edge_keep=None):
         """For every take-off spot on p, where the measured jump `name` toward `sign` ends:
@@ -944,6 +1028,56 @@ class Graph:
                         frontier.append(path + [b])
         return list(found.values())
 
+    ROPE_OFF_MARGIN = 0.5    # minimap px the landing must be inside the ledge, at +-15% drift
+
+    def _rope_off_land(self, c, sign, vx):
+        """Where a jump off the top of rope c toward sign lands: (platform, x) or (None, None).
+        Same measured arc as the rope-to-rope jumps (ROPE_VX / ROPE_FALL_*)."""
+        S = self.scale
+        t = np.arange(0.01, 1.6, 0.01)
+        X = c["x"] + sign * vx * t / S
+        Y = c["rope_top"] + (self.ROPE_FALL_A * t * t + self.ROPE_FALL_B * t) / S
+        Xp = np.concatenate([[c["x"]], X[:-1]])
+        Yp = np.concatenate([[c["rope_top"]], Y[:-1]])
+        n = len(t)
+        first, hit = n, None
+        lo, hi = np.minimum(Xp, X), np.maximum(Xp, X)
+        for wx, wt, wb in self.walls:
+            m = (lo < wx) & (wx <= hi) & (Y >= wt + 0.2) & (Y <= wb + 0.5)
+            if m.any() and m.argmax() < first:
+                first, hit = int(m.argmax()), None
+        desc = Y > Yp
+        for r in self.platforms:
+            ly = np.interp(X, [a for a, _ in r.profile], [b for _, b in r.profile]) if r.profile \
+                else np.full_like(X, r.level)
+            m = (X >= r.x0) & (X <= r.x1) & desc & (Yp <= ly + 1e-6) & (ly <= Y)
+            if m.any() and m.argmax() < first:
+                first, hit = int(m.argmax()), r
+        return (hit, float(X[first])) if hit is not None else (None, None)
+
+    def _rope_offs(self, p):
+        """[(q, [rope x], sign)]: climb a rope standing on p that ends in mid-air, then jump off
+        its top sideways (no Up held) and land on a higher floor q. Counted only when the landing
+        stays on q with the drift 15% slower or faster."""
+        if not self.scale or not self.wz_ropes:
+            return []
+        out = {}
+        for c in self.wz_ropes:
+            if c.get("top_exit") or c.get("reach", 0) > 7.5:
+                continue
+            if not (p.x0 - 0.5 <= c["x"] <= p.x1 + 0.5) or abs(p.level_at(c["x"]) - c["bottom"]) > 2.5:
+                continue
+            for sign in (1, -1):
+                lands = [self._rope_off_land(c, sign, self.ROPE_VX * f) for f in (0.85, 1.0, 1.15)]
+                q = lands[1][0]
+                if q is None or q is p or q.level_at(lands[1][1]) > p.level_at(c["x"]) - 1.0:
+                    continue
+                if any(l[0] is not q or min(l[1] - q.x0, q.x1 - l[1]) < self.ROPE_OFF_MARGIN for l in lands):
+                    continue
+                if q.id not in out:
+                    out[q.id] = (q, [c["x"]], sign)
+        return list(out.values())
+
     def _rope_quality(self, x):
         """How much to trust the rope at x: climbed before, how often the model sees it."""
         c = min(self.ropes, key=lambda c: abs(c["x"] - x), default=None)
@@ -960,7 +1094,17 @@ class Graph:
                    for r in self.platforms)
 
     def _leaps(self, p, q):
-        """[(kind, take-off x, margin)] measured jumps from p that should land on q."""
+        """[(kind, take-off x, margin)] measured jumps from p that should land on q (cached on
+        the WorldMap per floor pair, physics and scale: ~12000 calls per route otherwise)."""
+        cache = self.world.__dict__.setdefault("_leaps_cache", {})
+        key = (p.id, q.id, p.x0, p.x1, q.x0, q.x1, self.scale, id(self.phys) if not self.phys else
+               tuple(sorted((k, v.get("reach"), v.get("rise")) for k, v in self.phys.items())))
+        hit = cache.get(key)
+        if hit is None:
+            hit = cache[key] = self._leaps_raw(p, q)
+        return list(hit)
+
+    def _leaps_raw(self, p, q):
         from moves import VARIANTS, predict
         side = "right" if q.x0 >= p.x1 - 0.5 else "left"
         sign = 1 if side == "right" else -1

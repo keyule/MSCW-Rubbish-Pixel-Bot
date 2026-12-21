@@ -1,0 +1,147 @@
+{
+ "next_id": 20067,
+ "holes": [],
+ "platforms": [
+  {
+   "id": 7,
+   "x0": 132.9,
+   "x1": 165.9,
+   "level": 20.69,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20,
+   "x0": 144.9,
+   "x1": 152.0,
+   "level": 16.12,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20030,
+   "x0": 116.1,
+   "x1": 165.9,
+   "level": 35.69,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20033,
+   "x0": 110.4,
+   "x1": 116.1,
+   "level": 39.44,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20049,
+   "x0": 71.1,
+   "x1": 110.4,
+   "level": 43.19,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20061,
+   "x0": 105.4,
+   "x1": 107.7,
+   "level": 39.94,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20062,
+   "x0": 101.9,
+   "x1": 105.2,
+   "level": 40.0,
+   "profile": [
+    [
+     101.9,
+     40.25
+    ],
+    [
+     102.7,
+     39.81
+    ],
+    [
+     104.6,
+     39.81
+    ],
+    [
+     105.2,
+     40.12
+    ]
+   ],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  },
+  {
+   "id": 20066,
+   "x0": 82.3,
+   "x1": 87.2,
+   "level": 31.94,
+   "profile": [],
+   "confirmed": true,
+   "dead": false,
+   "tries": 0,
+   "source": "wz",
+   "wz": true
+  }
+ ],
+ "edges": [
+  {
+   "a": 20049,
+   "b": 20033,
+   "kind": "leap_right_hop1",
+   "x": 110.0,
+   "ok": 0,
+   "fail": 1,
+   "t": 1797434371
+  },
+  {
+   "a": 20049,
+   "b": 20033,
+   "kind": "leap_right_hopF",
+   "x": 108.9,
+   "ok": 3,
+   "fail": 0
+  },
+  {
+   "a": 20033,
+   "b": 20030,
+   "kind": "leap_right_run",
+   "x": 114.6,
+   "ok": 2,
+   "fail": 1,
+   "t": 1797581376
+  }
+ ]
+}

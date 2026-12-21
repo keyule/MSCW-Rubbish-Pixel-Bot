@@ -136,5 +136,7 @@
  "minimap_size": [
   192,
   116
- ]
+ ],
+ "map_dx": 0.0,
+ "map_dx_n": 0
 }

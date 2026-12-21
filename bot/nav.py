@@ -50,6 +50,12 @@ class Layout:
         self.climbables = data.get("climbables", [])   # {"x", "bottom", "top"}
         self.scale = data.get("scale")                 # screen px per minimap px on this map
         self.dot_offset = data.get("dot_offset")       # dot height above the surface stood on
+        # minimap px to add to x readings so they match the game data's x: the minimap's
+        # alignment with the game data can be ~1 px off sideways (Perion: ~1.3 px = 20 screen
+        # px - drawn over a screenshot every floor and rope came out 20 px right). Learned
+        # from rope catches: hanging on a rope, the character is exactly at the rope's x.
+        self.map_dx = data.get("map_dx", 0.0)
+        self.map_dx_n = data.get("map_dx_n", 0)        # rope catches it's averaged over
         self.dead_ends = data.get("dead_ends", [])     # levels (y) with no way up found
         # moves that failed by falling: [from x, from level, to x, to level, kind]
         self.bad_moves = data.get("bad_moves", [])
@@ -60,7 +66,8 @@ class Layout:
         self.path.write_text(json.dumps(
             {"scale": self.scale, "dot_offset": self.dot_offset, "climbables": self.climbables,
              "dead_ends": self.dead_ends, "bad_moves": self.bad_moves,
-             "minimap_size": self.minimap_size}, indent=1))
+             "minimap_size": self.minimap_size, "map_dx": self.map_dx,
+             "map_dx_n": self.map_dx_n}, indent=1))
 
     def add_climbable(self, x, bottom, top, reach=0.0, seen=False, top_known=True, source=None):
         """Record a rope/ladder. reach = how far (minimap px) its bottom end hangs above
@@ -204,6 +211,13 @@ class Navigator:
             self.portals = [(self.wz_tf.x(p["x"]), self.wz_tf.y(p["y"])) for p in self.wz["portals"]
                             if p["type"] != 0]
         self.scale = self.layout.scale or SCREEN_PER_MM
+        self.v.map_dx = (self.layout.map_dx or 0.0) if self.wz else 0.0
+        # exact x from the screen (screenpos.py): the game data's scale where there is some
+        try:
+            import screenpos
+            screenpos.start(self.v, scale=(self.wz_tf.k if self.wz_tf else self.scale))
+        except Exception as e:
+            print(f"[screenpos] not started: {e}")
 
     def calibrate_scale(self, verbose=True):
         """Minimaps are drawn at different scales per map: measure it once from a jump."""
@@ -457,17 +471,52 @@ class Navigator:
             print(f"  could not get onto the rope at x={x:.1f} from above")
         return False
 
-    def jump_up_at(self, x, bounds=None, verbose=False):
-        """Jump straight up onto a one-way platform overhead."""
+    def jump_up_at(self, x, bounds=None, verbose=False, zone=None):
+        """Jump straight up onto a one-way platform overhead. zone = (lo, hi): anywhere in
+        there is right under it (the overlap of the two floors, kept clear of their ends)."""
         lo, hi = (bounds[0] + 0.5, bounds[1] - 0.5) if bounds else (-1e9, 1e9)
-        self.c.move_to(min(max(x, lo), hi), tol=1.2)
-        self.c.nudge_to(min(max(x, lo), hi), tol=1.0)
-        time.sleep(0.15)
-        p0 = self.pos()
-        self.c.tap(self.c.keys["jump"], hold=0.12)
-        time.sleep(0.8)
-        p1 = self.pos()
-        ok = bool(p0 and p1 and p1[1] < p0[1] - 2)
+        x = min(max(x, lo), hi)
+        if self.v.exact():
+            p = self.pos()
+            if zone and zone[1] - zone[0] >= 0.4 and p:
+                # already under it: jump now; else stop at the near end of the zone (a bit in)
+                zl, zh = max(zone[0], lo), min(zone[1], hi)
+                if not (zl <= p[0] <= zh):
+                    tgt = min(max(p[0], zl + 0.3), zh - 0.3)
+                    self.c.move_to(tgt, tol=0.3)
+                    q = self.pos()
+                    if q and not (zl <= q[0] <= zh):
+                        self.c.nudge_to(tgt, tol=0.3)
+            else:
+                # exact x: brake onto the spot and jump as soon as the slide has stopped
+                self.c.move_to(x, tol=0.4)
+                self.c.nudge_to(x, tol=0.6)
+            p0 = self.pos()
+            self.c.tap(self.c.keys["jump"], hold=0.08)
+            # top of the jump ~0.3 s; onto a step 32 px up ~0.5 s, back down ~0.6 s. With the
+            # height from the screen a landing shows at once; the dot's holds still ~0.15 s at
+            # the top, so with only the dot: landed = steady for 0.22 s
+            time.sleep(0.38)                     # (past the top: still there looks landed)
+            p1, since, end = self.pos(), time.time(), time.time() + 1.0
+            while time.time() < end:
+                time.sleep(0.03)
+                p2 = self.pos()
+                if self.v.y_exact() and self.v.y_still(span=0.08, px=1.5):
+                    break
+                if not (p1 and p2 and abs(p2[1] - p1[1]) < 0.3):
+                    p1, since = p2, time.time()
+                elif not self.v.y_exact() and time.time() - since >= 0.22:
+                    break
+            p1 = self.pos()
+        else:
+            self.c.move_to(x, tol=1.2)
+            self.c.nudge_to(x, tol=1.0)
+            time.sleep(0.15)
+            p0 = self.pos()
+            self.c.tap(self.c.keys["jump"], hold=0.12)
+            time.sleep(0.8)
+            p1 = self.pos()
+        ok = bool(p0 and p1 and p1[1] < p0[1] - 1.2)
         if verbose:
             print(f"  jump up {p0} -> {p1}: {'ok' if ok else 'failed'}")
         return ok
@@ -507,6 +556,8 @@ class Navigator:
             print(f"  step up {direction} {p0} -> {p1}: {'ok' if ok else 'failed'}")
         return ok
 
+    EXACT_EDGE_LEAD = 0.5    # minimap px (~8 screen px) before an edge to jump, position exact
+
     def jump_across(self, edge_x, direction, bounds=None, verbose=False, lead=1.3):
         """Running jump off the platform edge at edge_x toward `direction`, taking off `lead`
         minimap px before the edge (the dot lags 0.1-0.2 s behind: ~1-2 px at a run)."""
@@ -518,12 +569,15 @@ class Navigator:
         p0 = self.pos()
         if p0 is None:
             return False
+        exact = self.v.exact()
+        if exact:
+            lead = self.EXACT_EDGE_LEAD          # (the position is exact and predicted ahead)
         self.c.down(direction)
         try:
             deadline = time.time() + 2.0
             while time.time() < deadline:
                 self.c.down(direction)
-                p = self.pos()
+                p = self.v.player_ahead() if exact else self.pos()
                 # jump a little before the edge: the dot moves in whole px and lags, and at
                 # -0.8 the character sometimes ran off the edge before the jump registered
                 if p and sign * (p[0] - edge_x) >= -lead:
@@ -628,6 +682,200 @@ class Navigator:
                 return False
             self._climb_until_stop()                    # (presses Up itself)
         return True
+
+    # ---- jumping onto a rope from the side --------------------------------------------------
+    # Instead of walking right under a rope, lining up and pressing Up, run at it, jump and hold
+    # Up in the air - the rope is caught as the character passes it (how rope_chain() jumps from
+    # rope to rope). One smooth move instead of walk-stop-nudge-press.
+    JG_TAKEOFF_PX = 55      # screen px before the rope to jump. A running jump covers ~60 px by
+                            # its top (0.34 s) and stays 30+ px up from ~10 to ~95 px out, so
+                            # jumping 55 px short catches the rope even if it's 2-3 px (minimap)
+                            # off its mapped spot - Perion's ropes were 1.5-1.8 off, and jumping
+                            # 34 px short passed under ropes that were really closer
+    JG_RUNUP_PX = 25        # screen px of walking before that, to be at full speed
+    JG_MAX_REACH_PX = 55    # rope foot higher than this above the floor: not this way
+    JG_GIVE_UP = 2          # misses on a rope (with no catch) before it's not tried that way
+
+    def jump_grab_rope(self, x):
+        """The mapped rope/ladder at x that jump_grab can catch, or None."""
+        best = None
+        for c in self.layout.climbables:
+            if abs(c["x"] - x) > 1.5 or c.get("dead"):
+                continue
+            if c.get("jg_miss", 0) >= self.JG_GIVE_UP and not c.get("jg_ok"):
+                continue
+            if c.get("reach", 0) * self.scale > self.JG_MAX_REACH_PX:
+                continue
+            if best is None or abs(c["x"] - x) < abs(best["x"] - x):
+                best = c
+        return best
+
+    def jump_grab_start(self, x, pos, bounds=None):
+        """Where to start the run for a jump-grab at rope x from pos (same floor): on our side
+        of the rope if there's room, else the other side. None if there's no room either way."""
+        lo, hi = (bounds[0] + 0.4, bounds[1] - 0.4) if bounds else (-1e9, 1e9)
+        need = (self.JG_TAKEOFF_PX + self.JG_RUNUP_PX) / self.scale
+        first = -1 if pos[0] < x else 1                  # the side we're on
+        for side in (first, -first):
+            far = x + side * need
+            if lo <= far <= hi and lo <= x + side * self.JG_TAKEOFF_PX / self.scale <= hi:
+                if side == first and abs(pos[0] - x) >= need:
+                    return pos[0]                        # already far enough: run from here
+                return far
+        return None
+
+    def jump_grab(self, x, bounds=None, log=print):
+        """Run at the rope at minimap x, jump before it and hold Up to catch it in the air,
+        then climb to its top. True if we caught it (and climbed), False if not (we're then
+        somewhere on this floor - the caller tries the old way)."""
+        rope = self.jump_grab_rope(x)
+        p0 = self.pos()
+        if rope is None or p0 is None or self.near_portal(rope["x"], p0[1]):
+            return False
+        x = rope.get("x_caught", rope["x"])            # where it was really caught before
+        start = self.jump_grab_start(x, p0, bounds)
+        if start is None:
+            return False
+        if abs(start - p0[0]) > 0.3:
+            # too close (or no room on this side): back off to where the run starts - with
+            # the brake (exact position) it stops right there, no nudging
+            self.c.move_to(start, tol=0.6, timeout=6, max_jumps=0)
+        p = self.pos()
+        if p is None:
+            return False
+        sign = 1 if x > p[0] else -1
+        d = "right" if sign > 0 else "left"
+        takeoff = x - sign * self.JG_TAKEOFF_PX / self.scale
+        floor_y = p[1]
+        jump = self.c.keys["jump"]
+        caught, jumped, trace, walk = False, None, [], []
+        try:
+            self.c.down(d)
+            end = time.time() + 4.0
+            while time.time() < end:
+                self.c.down(d)
+                q = self.pos()
+                if q is None:
+                    time.sleep(0.01)
+                    continue
+                now = time.time()
+                if jumped is None:
+                    # fell off on the way: dropping fast (not a slope - Perion's floors slope,
+                    # and "lower than where we started" called a walk down one a fall)
+                    walk.append((now, q[1]))
+                    walk = [w for w in walk if now - w[0] <= 0.2]
+                    if q[1] - walk[0][1] > 1.2:
+                        break
+                    # jump where we'll be when the key takes effect, not where we were
+                    a = self.v.player_ahead() if self.v.exact() else (q[0] + sign * 0.15, q[1])
+                    if sign * (a[0] - takeoff) >= 0:
+                        self.c.down(jump)
+                        jumped = now
+                        floor_y = q[1]                   # (the height we jumped from)
+                    else:
+                        time.sleep(0.008)
+                        continue
+                t = now - jumped
+                if t > 0.06:
+                    self.c.up(jump)
+                    self.c.down("up")
+                trace.append((t, q[0], q[1]))
+                # caught: off the ground and x stops (the direction is still held - in the air
+                # or walking x keeps going; on a rope it can't). Not "x on the rope's mapped
+                # spot": the game data's rope x can be ~1 px off where the rope really is
+                # (Perion: caught at 157.1 for a rope mapped at 156.1, and the first version
+                # took that for a miss and let go)
+                recent = [s for s in trace if t - s[0] <= 0.1]
+                if (t > 0.12 and q[1] < floor_y - 1.0 and len(recent) >= 4
+                        and recent[-1][0] - recent[0][0] >= 0.07
+                        and max(s[1] for s in recent) - min(s[1] for s in recent) < 0.1):
+                    caught = True
+                    break
+                if sign * (q[0] - x) > 3.0 or t > 1.3 or (t > 0.35 and q[1] >= floor_y - 0.2):
+                    break                                # went well past it / landed
+                time.sleep(0.008)
+        finally:
+            self.c.up(d)
+            self.c.up(jump)
+        self.jg_last = {"x": x, "takeoff": takeoff, "floor_y": floor_y, "caught": caught, "trace": trace}
+        if not caught:
+            self.c.up("up")
+            rope["jg_miss"] = rope.get("jg_miss", 0) + 1
+            far = max(trace, key=lambda s: sign * (s[1] - x), default=None)
+            log(f"  jump-grab missed the rope at x={x:.1f} "
+                f"({'never jumped' if jumped is None else f'got to x={far[1]:.1f}' if far else '?'}) "
+                f"- {rope['jg_miss']} miss(es)")
+            self.layout.save()
+            time.sleep(0.3)
+            return False
+        rope["jg_ok"] = rope.get("jg_ok", 0) + 1
+        rope["jg_miss"] = 0
+        self.layout.save()
+        # on the rope our x must be the rope's: what's left over is the map's sideways offset
+        resid = rope["x"] - q[0]
+        if getattr(self, "wz", None) and abs(resid) <= 3.0 and self.v.exact():
+            n_ = self.layout.map_dx_n
+            step = resid / (n_ + 1) if n_ < 4 else 0.25 * resid
+            self.layout.map_dx = round((self.layout.map_dx or 0.0) + step, 2)
+            self.layout.map_dx_n = n_ + 1
+            self.v.map_dx = self.layout.map_dx
+            if abs(step) >= 0.1:
+                log(f"  [map] x readings were {-resid:+.1f} px off the game data on that rope - "
+                    f"correcting all positions by {self.layout.map_dx:+.2f} px now")
+            q = (q[0] + step, q[1])
+        # where it really is: the next run aims there (averaged over catches)
+        old = rope.get("x_caught")
+        rope["x_caught"] = round(q[0] if old is None else (old + q[0]) / 2, 2)
+        log(f"  jump-grab caught the rope at x={x:.1f} (on it at x={q[0]:.1f}), climbing")
+        self._climb_until_stop()
+        self._unstick_run_key(d, log)
+        return True
+
+    def _unstick_run_key(self, d, log=print, watch=0.5):
+        """After a jump-grab: the game can keep the run's arrow as held although it was let go
+        when the rope was caught. East Entrance to Mushroom Town: every jump-grab run LEFT onto
+        the rope up to 10065 walked off the top at full speed with no key being sent, straight
+        off the floor's end 3 px away - 20+ times on the way to Peter. Let go of it again, and
+        if we still drift that way, tap it (a fresh press and release clears it)."""
+        self.c.up(d)
+        sign = 1 if d == "right" else -1
+        p0 = self.pos()
+        end = time.time() + watch
+        while p0 is not None and time.time() < end:
+            time.sleep(0.04)
+            p = self.pos()
+            if p and sign * (p[0] - p0[0]) > 0.4 and abs(p[1] - p0[1]) < 0.5:
+                self.c.tap(d, hold=0.02, after=0.0)
+                self.c.up(d)
+                log(f"  the {d} arrow stuck after the climb (walking off by itself from "
+                    f"x={p0[0]:.1f}) - pressed and let go of it again")
+                break
+
+    def jump_off_rope_top(self, direction, timeout=1.6):
+        """At the top of a rope that ends in mid-air: jump off sideways with the direction held
+        the whole way (letting go early cuts the drift short) and Up released (or it grabs the
+        next rope passed), until we've landed."""
+        self.c.up("up")
+        p0 = self.pos()
+        self.c.down(direction)
+        try:
+            self.c.tap(self.c.keys["jump"], hold=0.08, after=0)
+            t0, last, still = time.time(), p0, None
+            while time.time() - t0 < timeout:
+                time.sleep(0.02)
+                p = self.pos()
+                if p is None:
+                    continue
+                if time.time() - t0 > 0.3 and last is not None and abs(p[1] - last[1]) < 0.05:
+                    still = still or time.time()
+                    if time.time() - still >= 0.12:
+                        break                                  # landed
+                else:
+                    still = None
+                last = p
+        finally:
+            self.c.up(direction)
+        return self.pos()
 
     def leave_rope(self, direction):
         """Jump sideways off a rope/ladder that tops out with nothing to stand on."""
@@ -835,12 +1083,13 @@ class Navigator:
 
     def _drop_once(self, verbose):
         # auto-maple style: hold Down and tap Jump repeatedly until we actually start falling
-        time.sleep(0.2)  # settle any walking momentum first
-        p0 = self.pos()
+        exact = self.v.exact()
+        time.sleep(0.05 if exact else 0.2)  # settle any walking momentum first (the walk
+        p0 = self.pos()                     # brakes on an exact position: little left)
         ok = False
         self.c.down("down")
         try:
-            time.sleep(0.25)  # must be crouching before the jump, or it's a normal jump
+            time.sleep(0.12 if exact else 0.25)  # crouching before the jump, or it's a normal jump
             for _ in range(4):
                 self.c.jump()
                 time.sleep(0.25)
@@ -850,11 +1099,11 @@ class Navigator:
                     break
         finally:
             self.c.up("down")
-        time.sleep(0.35)      # land: falls are capped at the game's fallSpeed, so a long
+        time.sleep(0.15)      # land: falls are capped at the game's fallSpeed, so a long
         p1, still = self.pos(), 0     # drop takes a while - wait until the dot stops moving
         end = time.time() + 2.5
-        while time.time() < end and still < 2:
-            time.sleep(0.1)
+        while time.time() < end and still < 3:
+            time.sleep(0.05)
             p2 = self.pos()
             still = still + 1 if (p1 and p2 and abs(p2[1] - p1[1]) < 0.3) else 0
             p1 = p2 or p1

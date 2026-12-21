@@ -582,6 +582,7 @@ class App:
 
         self.build_map_tab(nb)
         self.build_travel_tab(nb)
+        self.build_get21_tab(nb)
         self.build_rotation_tab(nb)
         self.build_settings_tab(nb)
         self.build_mobs_tab(nb)
@@ -676,6 +677,124 @@ class App:
         if self.hunter is not None:
             self.hunter.mob_rules = dict(rules)
         print(f"[app] {name}: {choice.lower()}")
+
+    # ---------------------------------------------------------------- Get to 21
+    def build_get21_tab(self, nb):
+        """Get to 21 (bot/get21.py): takes a new character from Maple Island to level 21, one
+        stage at a time. Its keys, potions, skill and what to hit come from the profile named
+        get21.PROFILE_NAME (else the active one) - edit them in Settings / Monsters with that
+        profile picked; they're re-read mid-run."""
+        f = ttk.Frame(nb, style="Panel.TFrame", padding=6)
+        nb.add(f, text="Get to 21")
+        self.g21_tab = f
+        try:
+            import get21
+            self.g21 = get21
+        except Exception as e:
+            self.g21 = None
+            ttk.Label(f, text=f"Get to 21 couldn't load: {e}", style="Muted.TLabel").pack(anchor="w")
+            return
+        top = ttk.Frame(f, style="Panel.TFrame")
+        top.pack(fill="x")
+        self.btn_g21 = ttk.Button(top, text="Start Get to 21", style="Go.TButton", command=self.toggle_get21)
+        self.btn_g21.pack(side="left")
+        Tip(self.btn_g21, "Works out where the character is and carries on from that stage. "
+                          f"{self.s['hotkeys']['start_stop'].upper()} stops it too.")
+        self.lbl_g21 = ttk.Label(top, text="", style="Muted.TLabel")
+        self.lbl_g21.pack(side="left", padx=8)
+        self.lbl_g21_prof = ttk.Label(f, text="", style="Muted.TLabel", wraplength=560, justify="left")
+        self.lbl_g21_prof.pack(anchor="w", fill="x", pady=(4, 2))
+        self.g21_list = tk.Listbox(f, bg="#111317", fg="#cfd3d8", relief="flat", font=("Segoe UI", 8),
+                                   height=8, selectbackground="#3a3f4b", exportselection=False,
+                                   activestyle="none")
+        self.g21_list.pack(fill="both", expand=True)
+        # (rebuilt on a profile switch - allowed mid-run, to edit this profile's settings:
+        # the run carries on and picks the edits up)
+        self.g21_thread = getattr(self, "g21_thread", None)
+        if self.get21_busy():
+            self.btn_g21.configure(text="Stop Get to 21")
+        self.refresh_get21()
+
+    def get21_busy(self):
+        t = getattr(self, "g21_thread", None)
+        return bool(t and t.is_alive())
+
+    def refresh_get21(self):
+        """Stage list (the reached one marked) and which profile's settings it uses."""
+        g = getattr(self, "g21", None)
+        if g is None:
+            return
+        at = g.load_progress()
+        self.g21_list.delete(0, "end")
+        for i, st in enumerate(g.STAGES, 1):
+            mark = "▶ " if at == i else ("✓ " if at and i < at else "   ")
+            self.g21_list.insert("end", f"{mark}{i:2d}. {st['name']}")
+            if at == i:
+                self.g21_list.itemconfig(i - 1, fg=YELLOW)
+        if at:
+            self.g21_list.see(at - 1)
+        g._profile_cache["mtime"] = None                 # (re-read: may have just been saved)
+        s = g.profile_settings()
+        name = s.get("_name")
+        pots = ", ".join(f"{w} {s.get(k) or '-'} below {float(s.get(a, 0)):.0%}"
+                         for w, k, a in (("HP", "potion_key", "hp_potion_at"),
+                                         ("MP", "mp_potion_key", "mp_potion_at")) if s.get(k))
+        cls = s.get("profile") or "swordsman"
+        skill = ((s.get("profiles") or {}).get(cls) or {}).get("skill") or "none"
+        hint = ("" if name == ACTIVE_PROFILE else
+                f"  To change them, pick '{name}' in the PROFILE bar, edit Settings / Monsters, "
+                f"then switch back.")
+        self.lbl_g21_prof.configure(
+            text=f"Settings from profile '{name}': {pots or 'no potions'}; skill key {skill}; "
+                 f"what to hit per monster from its Monsters tab (used from the Mushroom Garden "
+                 f"stage on - earlier stages rest instead of potting).{hint}")
+        who = g.current_character()
+        self.lbl_g21.configure(text="running" if self.get21_busy() else
+                               (f"{who or '?'}: " if who else "") +
+                               (f"at stage {at} of {len(g.STAGES)}" if at else "not started yet"))
+
+    def toggle_get21(self):
+        if self.get21_busy():
+            self.g21_stop.set()
+            print("[get21] stopping - releasing keys")
+            return
+        if self.state != "idle":
+            print("[get21] stop the hunt first (one thing drives at a time)")
+            return
+        if getattr(self, "travel_thread", None) and self.travel_thread.is_alive():
+            print("[get21] a trip from the Travel tab is running - stop it first")
+            return
+        if getattr(self, "learn_thread", None) and self.learn_thread.is_alive():
+            print("[get21] 'Learn while I play' is on - stop it first")
+            return
+        self.g21_stop = threading.Event()
+        path = self.pipe.new_file()
+        print(f"[get21] starting - log file {path.name}")
+        self.btn_g21.configure(text="Stop Get to 21")
+        self.lbl_g21.configure(text="running")
+        self.g21_thread = threading.Thread(target=self.run_get21, daemon=True)
+        self.g21_thread.start()
+
+    def run_get21(self):
+        try:
+            from capture import focus, Vision
+            try:
+                focus(Vision().hwnd)                 # keys only reach the game when it's in front
+                time.sleep(0.5)
+            except Exception:
+                pass
+            ok = self.g21.run(log=print, stop_event=self.g21_stop)
+            print(f"[get21] {'finished every stage written so far' if ok else 'stopped'}")
+        except BaseException as ex:
+            print(f"[get21] stopped: {type(ex).__name__}: {ex}")
+            if type(ex).__name__ not in ("NotFocused", "Stopped", "KeyboardInterrupt"):
+                import traceback
+                traceback.print_exc()
+        finally:
+            def done():
+                self.btn_g21.configure(text="Start Get to 21")
+                self.refresh_get21()
+            self.root.after(0, done)
 
     def build_learn_tab(self, nb):
         """Check frames the detector got wrong and fix its boxes (learn_ui.py)."""
@@ -1431,7 +1550,9 @@ class App:
         self.lbl_hot.configure(text=f"{hk['start_stop'].upper()}/{hk['finish'].upper()}")
 
     def on_hotkey(self, name):
-        if name == "start_stop":
+        if name == "start_stop" and self.get21_busy():
+            self.toggle_get21()                  # (stops Get to 21; never starts it)
+        elif name == "start_stop":
             self.toggle()
         elif name == "finish":
             self.finish()
@@ -1481,7 +1602,7 @@ class App:
             self.learn_stop.set()
             self.btn_learn.configure(text="Learn")
             return
-        if self.state != "idle":
+        if self.state != "idle" or self.get21_busy():
             print("[learn] stop the bot first - learning only watches while you play")
             return
         self.learn_stop = threading.Event()
@@ -1490,6 +1611,7 @@ class App:
         self.learn_thread.start()
 
     def run_learn(self):
+        c = None
         try:
             from controller import Controller
             from explore import Explorer
@@ -1513,6 +1635,8 @@ class App:
         except BaseException as ex:
             print(f"[learn] stopped: {type(ex).__name__}: {ex}")
         finally:
+            if c is not None:
+                c.close()
             self.root.after(0, lambda: self.btn_learn.configure(text="Learn"))
 
     def toggle(self):
@@ -1527,6 +1651,9 @@ class App:
             return
         if getattr(self, "learn_thread", None) and self.learn_thread.is_alive():
             print("[app] 'Learn while I play' is on - stop it first")
+            return
+        if self.get21_busy():
+            print("[app] Get to 21 is running - stop it first")
             return
         try:
             minutes = float(self.v_minutes.get() or 0)
@@ -2273,8 +2400,8 @@ class App:
         if not dest:
             print("[travel] pick a map first (search the list, or click it on the graph)")
             return
-        if self.state != "idle":
-            print("[travel] stop the hunt first")
+        if self.state != "idle" or self.get21_busy():
+            print("[travel] stop the hunt / Get to 21 first")
             return
         self.travel_stop = threading.Event()
         self.btn_go.configure(text="Stop travelling")
@@ -2282,6 +2409,7 @@ class App:
         self.travel_thread.start()
 
     def run_travel(self, dest):
+        c = None
         try:
             import travel
             from controller import Controller
@@ -2292,6 +2420,8 @@ class App:
         except BaseException as ex:
             print(f"[travel] stopped: {type(ex).__name__}: {ex}")
         finally:
+            if c is not None:
+                c.close()
             self.root.after(0, lambda: self.btn_go.configure(text="Travel there"))
 
     def map_click(self, ev, shift=False):
@@ -2575,17 +2705,25 @@ def carry_session(old, new):
 
 
 def hunt_with_travel(s, stop, minutes, build, on_hunter=None, plan=None):
+    """_hunt_with_travel with one controller for the run, closed at the end (its threads)."""
+    from controller import Controller
+    c = Controller(keys=game_keys(s), stop_event=stop)
+    try:
+        return _hunt_with_travel(s, stop, minutes, build, on_hunter, plan, c)
+    finally:
+        c.close()
+
+
+def _hunt_with_travel(s, stop, minutes, build, on_hunter, plan, c):
     """Hunt for `minutes` (0 = until stopped), following the hunting plan:
       no maps     hunt right here
       one map     travel there through portals (travel.py), hunt; if the map changes (a stray
                   portal, a death and a respawn in town) travel back - up to MAX_RETURNS times
       two or more hunt each for hunt_rotate_min minutes, travel to the next, round and round
     build(controller) -> Hunter. Returns the last Hunter (or None)."""
-    from controller import Controller
     end = time.time() + (minutes * 60 if minutes > 0 else 10 ** 9)
     plan = hunt_plan(s, plan)
     rotate = float(s.get("hunt_rotate_min") or 20) * 60 if len(plan) > 1 else None
-    c = Controller(keys=game_keys(s), stop_event=stop)
     order = plan_order(plan, c) if len(plan) > 1 else list(range(len(plan)))
     h = None
     returns = 0

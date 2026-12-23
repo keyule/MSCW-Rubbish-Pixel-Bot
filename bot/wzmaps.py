@@ -146,13 +146,16 @@ def size_fits(map_size, minimap_size):
     Each direction on its own:
       sideways   the map is narrower than the box (centred, padded - boxes are 192-232 wide
                  around narrow maps), or wider, and then the box is a scrolling window of ~210
-      up-down    the full height, or a scrolling window of ~112 onto a taller map
+      up-down    the full height, or a scrolling window onto a taller map: always 112 tall (all 7
+                 such maps visited). Any box over 100 used to pass for one: Snail Hunting Ground
+                 III (101 tall), its name read as "Ground m", could have been I or II too - the
+                 bot didn't know where it was and stopped (12-24)
     A 51 px tall box isn't a window onto a 143 px tall map: that let The Forest East of
     Henesys pass for The Rain-Forest East of Henesys."""
     w, h = expected_minimap(map_size)
     W, H = minimap_size
     x_ok = w <= W + 2.5 or W >= 195
-    y_ok = abs(h - H) <= 2.5 or (h > H + 2.5 and H >= 100)
+    y_ok = abs(h - H) <= 2.5 or (h > H + 2.5 and abs(H - 112) <= 3)
     return x_ok and y_ok
 
 

@@ -194,17 +194,28 @@ class Controller:
         self.swing_ready = time.time() + self.SWING_GAP * random.uniform(0.95, 1.05)
 
     def hold_swing(self):
-        """Press and HOLD the swing key (skill while MP lasts): the game repeats the swing on
-        its own as soon as each one ends. Tapping again instead gets ignored mid-windup (a slow
-        weapon's swing is longer than SWING_GAP). Returns the key - let go with up(key)."""
+        """Press and HOLD the swing key (skill while MP lasts). Call keep_swinging(key) all the
+        while: the next swing then starts as soon as each one ends. Tapping instead gets ignored
+        mid-windup (a slow weapon's swing is longer than SWING_GAP). Returns the key - let go
+        with up(key)."""
         use = self.attack_mode != "attack" and self._skill_ok()
         key = self.keys["skill"] if use else self.keys["attack"]
         self.down(key)
-        self.last_attack = time.time()
+        self.last_attack = self._pressed = time.time()
         if use:
             self.skill_uses += 1
         self.swing_ready = time.time() + 10.0        # (nothing else swings while it's held)
         return key
+
+    KEY_REPEAT = 0.05    # s: a held key on a real keyboard is sent again and again
+
+    def keep_swinging(self, key):
+        """The held key once more, as a keyboard sends it: a swing starts on a press, not on the
+        key being down. (Pressed once and held for 5 s: one swing. Sent again: 6, back to back;
+        tested live 12-24. The bot stood in front of a snail until it was hit.)"""
+        if time.time() - self._pressed >= self.KEY_REPEAT:
+            self.down(key)
+            self._pressed = time.time()
 
     SKILL_PROOF = 15     # skill presses with MP never going down = the key isn't a skill here
                          # (6 was too few: presses while climbing or being hit cast nothing -
@@ -304,6 +315,7 @@ class Controller:
         return self.vision.player()
 
     SLIDE_S = 0.09     # s of walking speed the character slides on after a walk key is let go
+    TICK_EVERY = 0.3   # s between on_tick looks while walking (brain.py: 0.1)
     TICK_CLEAR = 0.5   # s of walking left: no on_tick checks this close (they're blind time)
     JUMP_RISE = 6.5    # minimap px a jump climbs at most (it rises ~5.5 - mapgraph.JUMP_UP):
                        # a wall rising higher than this from our feet isn't worth jumping at
@@ -375,7 +387,7 @@ class Controller:
         return True
 
     def move_to(self, target_x, tol=1.5, timeout=None, stuck_after=0.5, max_jumps=3, verbose=False,
-                on_tick=None, tick_every=0.3, brake=True):
+                on_tick=None, tick_every=None, brake=True):
         """Walk horizontally until the player's minimap x is within tol of target_x.
 
         If progress stalls (a step or ledge in the way), jumps while still holding
@@ -386,6 +398,7 @@ class Controller:
         Returns True on arrival, False on timeout / stuck / lost player dot / interrupted.
         """
         self.interrupted = False
+        tick_every = self.TICK_EVERY if tick_every is None else tick_every
         exact = self.vision.exact()
         if timeout is None:
             pos = self.position()

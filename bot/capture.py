@@ -197,8 +197,12 @@ def hp_fraction(frame):
     row = frame[y, x0:x1].astype(int)
     red = (row[:, 0] > 170) & (row[:, 1] < 90) & (row[:, 2] < 90)
     grey = (abs(row[:, 0] - row[:, 1]) < 12) & (abs(row[:, 1] - row[:, 2]) < 12) & (row[:, 0] > 150)
-    if (red | grey).mean() < 0.9:   # not the HP bar (UI hidden / different layout)
-        return None
+    if (red | grey).mean() < 0.9:
+        # at low HP the bar flashes pale pink (224,150,147): read as "no bar" just when it matters
+        r, g, b = row[:, 0], row[:, 1], row[:, 2]
+        red |= (r > 170) & (r - g > 40) & (abs(g - b) < 40)
+        if (red | grey).mean() < 0.9:   # not the HP bar (UI hidden / different layout)
+            return None
     return float(red.mean())
 
 
@@ -269,6 +273,12 @@ class Vision:
         """True if positions right now come from the screen, exact to a px or two (not just
         the minimap dot, which is ~16 screen px a step)."""
         return bool(self.tracker and self.tracker.exact())
+
+    def me_on_screen(self):
+        """(x, feet y, score) of the character on screen, like Detector.player(), while its name
+        tag is hidden: from the camera and the minimap dot (screenpos). None if that's lost too."""
+        p = self.tracker.on_screen() if self.tracker is not None else None
+        return (int(p[0]), int(p[1] - 4), 0.5) if p is not None else None
 
     REACT_S = 0.05      # s from reading a position to a key press showing in the game
 

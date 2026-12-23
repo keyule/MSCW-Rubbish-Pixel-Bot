@@ -63,15 +63,6 @@ def same(a, b):
     return a == b or difflib.SequenceMatcher(None, a, b).ratio() >= 0.8
 
 
-def new_lines(prev, now):
-    """Lines in `now` that weren't in `prev`, with messages scrolling up and old ones fading:
-    the longest tail of prev that matches the head of now is the overlap."""
-    for k in range(min(len(prev), len(now)), 0, -1):
-        if all(same(a, b) for a, b in zip(prev[-k:], now[:k])):
-            return now[k:]
-    return now
-
-
 class LootLog:
     def __init__(self, get_frame, log=print, every=0.7):
         self.get_frame = get_frame          # () -> latest RGB frame or None

@@ -107,7 +107,7 @@ MOB_COLOURS = {"snail": "#7cd67c", "blue_snail": BLUE, "red_snail": RED, "shroom
 
 # Named profiles: each one is a complete set of settings (keys, buffs, rotation, maps...).
 # settings.json keeps the active profile's settings at the top level - what the bot and its
-# helpers (alert.py, travel.py, tools/sim_stay.py) read - plus every profile under
+# helpers (alert.py, travel.py, tools/sim.py) read - plus every profile under
 # "_profiles" and the active one's name under "_active".
 PROFILE_STORE = {}            # name -> settings dict
 ACTIVE_PROFILE = None
@@ -237,38 +237,16 @@ def apply_ignored(s):
 
 
 def apply_range(h, s):
+    """The settings a running hunt follows, onto the Hunter (again whenever they change)."""
     try:
         h.aoe_count = max(2, int(profile_opts(s).get("aoe_count") or 4))
     except (TypeError, ValueError):
         h.aoe_count = 4
-    h.mob_rules = dict(s.get("mob_rules") or {})          # (Monsters tab)
-    h.mp_potion_key = s.get("mp_potion_key") or None     # (applied with the range: same callers)
-    h.mob_hits = dict(s.get("mob_hits") or {})            # (Monsters tab: hits in a row)
-    try:
-        h.hp_potion_at = min(0.95, max(0.05, float(s.get("hp_potion_at", 0.5))))
-        h.mp_potion_at = min(0.95, max(0.0, float(s.get("mp_potion_at", 0.35))))
-    except (TypeError, ValueError):
-        pass
     h.timers = [t for t in timers_of(s) if t["key"] and t["every"] > 0]
-    rng = s.get("attack_range")
-    if str(rng).strip().lower() in ("auto", "", "none"):
-        import weapon_reach
-        kind = weapon_reach.weapon_for(s.get("weapon"), s.get("profile"))
-        r = weapon_reach.reach(kind)
-        if r:
-            h.reach = r
-            h.attack_range = r["far"] + 18          # centre distance to a typical (snail-sized) monster
-            if getattr(h, "_reach_said", None) != kind:
-                h._reach_said = kind
-                print(f"attack reach from the game data ({kind}): a swing hits a monster whose edge is "
-                      f"within {r['far']} px")
-            return _apply_rotation(h, s)
-        rng = 45
-    h.reach = None
-    try:
-        h.attack_range = max(10.0, float(rng))
-    except (TypeError, ValueError):
-        pass
+    said = h.use_settings(s)
+    if said and getattr(h, "_reach_said", None) != said:
+        h._reach_said = said
+        print(said)
     _apply_rotation(h, s)
 
 
@@ -605,8 +583,6 @@ class App:
         i.pack(side="left", padx=(6, 0))
         Tip(i, "Skill: the skill key while there's MP (else a plain attack). Attack: plain "
                "attacks only - saves MP on weak monsters. Skip: never fought or chased. "
-               "Then hits: swings in a row once in reach, without stopping to check if it died "
-               "in between (Auto: what its kills have usually taken this run). "
                "Applies right away; kept per monster, on every map.")
         self.mobs_rows = ttk.Frame(f, style="Panel.TFrame")
         self.mobs_rows.pack(fill="x", anchor="w", pady=(6, 0))
@@ -648,23 +624,6 @@ class App:
                               values=list(self.MOB_CHOICES))
             cb.grid(row=r, column=2, sticky="w", pady=1)
             cb.bind("<<ComboboxSelected>>", lambda e, k=key, v=v, nm=name: self.set_mob_rule(k, v.get(), nm))
-            hv = tk.StringVar(value=str((self.s.get("mob_hits") or {}).get(key, "auto")).capitalize())
-            hb = ttk.Combobox(self.mobs_rows, textvariable=hv, state="readonly", width=5,
-                              values=["Auto", "1", "2", "3", "4"])
-            hb.grid(row=r, column=3, sticky="w", padx=(6, 0), pady=1)
-            hb.bind("<<ComboboxSelected>>", lambda e, k=key, v=hv, nm=name: self.set_mob_hits(k, v.get(), nm))
-
-    def set_mob_hits(self, key, choice, name):
-        """Swings in a row at this monster: 1-4, or Auto (what its kills have taken)."""
-        hits = self.s.setdefault("mob_hits", {})
-        if choice.lower() == "auto":
-            hits.pop(key, None)                    # (the default)
-        else:
-            hits[key] = int(choice)
-        write_settings(self.s)
-        if self.hunter is not None:
-            self.hunter.mob_hits = dict(hits)
-        print(f"[app] {name}: hit {choice.lower()}{' times' if choice.isdigit() else ''} in a row")
 
     def set_mob_rule(self, key, choice, name):
         rule = self.MOB_CHOICES.get(choice, "skill")
@@ -1005,13 +964,6 @@ class App:
         ox = (w - (x1 - x0) * k) / 2 - x0 * k
         oy = (h - 14 - (y1 - y0) * k) / 2 - y0 * k + 8
         return lambda x, y: (x * k + ox, y * k + oy), k
-
-    def _rot_surface(self, f, x):
-        pr = f["prof"]
-        for (ax, ay), (bx, by) in zip(pr, pr[1:]):
-            if ax <= x <= bx:
-                return ay + (by - ay) * (x - ax) / max(1e-6, bx - ax)
-        return None
 
     def _rot_hit(self, ev):
         d = self.rot_map
@@ -1669,7 +1621,8 @@ class App:
 
     def run_bot(self, minutes, until):
         try:
-            from hunt import Hunter, pick_weights
+            from brain import Brain
+            from hunt import pick_weights
             model = None if self.s["model"] == "auto" else self.s["model"]
             weights = pick_weights(RUNS, model)
             print("monster detector:", f"trained model {weights.parent.parent.name}" if weights
@@ -1683,9 +1636,9 @@ class App:
                       "it counts level-ups from here)")
 
             def build(c):
-                h = Hunter(use_yolo=weights is not None, weights=weights, keys=game_keys(self.s),
-                           stop_event=self.stop_event, potion_key=self.s["potion_key"] or None,
-                           characters=self.s.get("characters"), controller=c)
+                h = Brain(use_yolo=weights is not None, weights=weights, keys=game_keys(self.s),
+                          stop_event=self.stop_event, potion_key=self.s["potion_key"] or None,
+                          characters=self.s.get("characters"), controller=c)
                 h.skill_only = bool(prof.get("skill_only") and prof.get("skill"))
                 apply_cc(h, self.s)
                 apply_range(h, self.s)
@@ -2779,7 +2732,8 @@ def run_headless(minutes, profile=None, hunt_map=None):
     less CPU. Output goes to the console and logs/hunt_<time>.log. Stop with the start/stop
     hotkey (F9), Ctrl+C, or by starting another copy; the finish hotkey (F10) parks first."""
     import os
-    from hunt import Hunter, Tee, pick_weights
+    from brain import Brain
+    from hunt import Tee, pick_weights
     s = load_settings()
     if profile:
         s["profile"] = profile
@@ -2825,9 +2779,9 @@ def run_headless(minutes, profile=None, hunt_map=None):
         print(f"profile: {s.get('profile')} (skill key: {prof.get('skill') or 'none'}"
               + (", skill only - rests when out of MP" if prof.get("skill_only") else "") + ")")
         def build(c):
-            hh = Hunter(use_yolo=weights is not None, weights=weights, keys=game_keys(s),
-                        stop_event=stop, potion_key=s["potion_key"] or None,
-                        characters=s.get("characters"), controller=c)
+            hh = Brain(use_yolo=weights is not None, weights=weights, keys=game_keys(s),
+                       stop_event=stop, potion_key=s["potion_key"] or None,
+                       characters=s.get("characters"), controller=c)
             hh.skill_only = bool(prof.get("skill_only") and prof.get("skill"))
             apply_cc(hh, s)
             apply_range(hh, s)

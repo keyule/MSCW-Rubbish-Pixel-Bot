@@ -6,7 +6,7 @@
    "id": 10012,
    "x0": 67.8,
    "x1": 128.9,
-   "level": 27.25,
+   "level": 26.63,
    "profile": [],
    "confirmed": true,
    "dead": false,
@@ -18,7 +18,7 @@
    "id": 10019,
    "x0": 62.2,
    "x1": 67.8,
-   "level": 31.0,
+   "level": 30.38,
    "profile": [],
    "confirmed": true,
    "dead": false,
@@ -30,7 +30,7 @@
    "id": 10025,
    "x0": 34.1,
    "x1": 62.2,
-   "level": 34.75,
+   "level": 34.13,
    "profile": [],
    "confirmed": true,
    "dead": false,
@@ -42,7 +42,7 @@
    "id": 10042,
    "x0": 62.2,
    "x1": 72.7,
-   "level": 16.0,
+   "level": 15.38,
    "profile": [],
    "confirmed": true,
    "dead": false,
@@ -54,7 +54,7 @@
    "id": 10050,
    "x0": 45.3,
    "x1": 55.8,
-   "level": 27.25,
+   "level": 26.63,
    "profile": [],
    "confirmed": true,
    "dead": false,
@@ -69,7 +69,7 @@
    "b": 10019,
    "kind": "leap_right_hop1",
    "x": 60.7,
-   "ok": 2,
+   "ok": 3,
    "fail": 2,
    "t": 1797600885
   },
@@ -89,6 +89,14 @@
    "ok": 3,
    "fail": 1,
    "t": 1797600891
+  },
+  {
+   "a": 10019,
+   "b": 10012,
+   "kind": "jump_right",
+   "x": 67.8,
+   "ok": 1,
+   "fail": 0
   }
  ]
 }

@@ -29,7 +29,7 @@
   "10329,10199,leap_left_hopF": 1.0,
   "10186,10202,leap_right_hop1": 1.0,
   "10230,10221,leap_left_hop1": 3.0,
-  "10230,10221,leap_left_hopF": 1.0,
+  "10230,10221,leap_left_hopF": 3.0,
   "10255,10260,leap_right_hop1": 1.0,
   "10255,10260,leap_right_hopF": 1.0,
   "10230,10221,leap_left_hop2": 3.0,
@@ -41,7 +41,7 @@
   "10271,10273,leap_right_hop1": 1.0,
   "10235,10250,leap_right_hop1": 1.0,
   "10271,10273,leap_right_run": 1.0,
-  "10260,10255,leap_left_run": 1.0,
+  "10260,10255,leap_left_run": 2.0,
   "10255,10250,leap_left_run": 1.0
  },
  "010004000": {
@@ -50,12 +50,17 @@
  },
  "010003081": {
   "30056,30054,leap_right_hop1": 1.0,
-  "30056,30055,leap_right_run": 2.0,
+  "30056,30055,leap_right_run": 3.0,
   "30056,30054,leap_right_run": 1.0,
   "30056,30055,leap_right_hop1": 1.0,
-  "30054,30056,leap_left_hop1": 1.0
+  "30054,30056,leap_left_hop1": 3.0,
+  "30054,30055,leap_left_hop1": 3.0
  },
  "010001021": {
   "10072,10087,leap_left_hop1": 1.0
+ },
+ "010004130": {
+  "30084,30091,leap_right_run": 1.0,
+  "30084,30058,leap_left_run": 1.0
  }
 }

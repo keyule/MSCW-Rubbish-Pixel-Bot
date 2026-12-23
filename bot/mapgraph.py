@@ -5,9 +5,8 @@ above. Each platform is a horizontal run (x0, x1, surface y). The player dot sit
 distance above the surface it stands on (DOT_ABOVE_SURFACE), so a platform's "level" is
 directly comparable to the player's minimap y.
 """
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
-import cv2
 import numpy as np
 
 
@@ -208,22 +207,6 @@ def measure_dot_offset(platforms, x, dot_y):
 def platform_at(platforms, x, dot_y):
     hits = [p for p in platforms if p.contains(x, dot_y)]
     return min(hits, key=lambda p: abs(dot_y - p.level_at(x))) if hits else None
-
-
-def draw_platforms(mm, platforms, scale=6, player=None, climbables=()):
-    big = cv2.resize(cv2.cvtColor(mm, cv2.COLOR_RGB2BGR), None, fx=scale, fy=scale,
-                     interpolation=cv2.INTER_NEAREST)
-    for p in platforms:
-        y = int(p.y * scale)
-        cv2.line(big, (int(p.x0 * scale), y), (int((p.x1 + 1) * scale), y), (255, 0, 255), 3)
-        cv2.putText(big, str(p.id), (int(p.x0 * scale), y - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5,
-                    (255, 255, 255), 1)
-    for c in climbables:
-        cv2.line(big, (int(c["x"] * scale), int((c["bottom"] + DOT_ABOVE_SURFACE) * scale)),
-                 (int(c["x"] * scale), int((c["top"] + DOT_ABOVE_SURFACE) * scale)), (0, 255, 255), 3)
-    if player:
-        cv2.circle(big, (int(player[0] * scale), int(player[1] * scale)), 8, (0, 0, 255), 2)
-    return big
 
 
 class MapGraph:

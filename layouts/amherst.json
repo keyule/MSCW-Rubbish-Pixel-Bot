@@ -17,7 +17,7 @@
    "rope_bottom": 38.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 7,
+   "jg_ok": 8,
    "jg_miss": 0
   },
   {
@@ -51,7 +51,7 @@
    "rope_bottom": 35.1,
    "dead": false,
    "tries": 0,
-   "jg_ok": 4,
+   "jg_ok": 5,
    "jg_miss": 0
   }
  ],

@@ -48,6 +48,12 @@ class WorldMap:
     # per-platform things learned while hunting, kept across runs on a fixed (game data) map
     KEEP = ("mob_seen", "hurt", "seen", "unseen", "last_mob", "yield_k", "yield_t")
 
+    # Ropes hanging higher than this (minimap px) above the floor aren't planned from it unless
+    # that climb has worked before (a jump lifts us ~5; ropes up to 6.4 up are caught, of those
+    # over 8 up none ever was). It was only on in the hunting loop: on a trip the bot jumped at a
+    # rope 8.2 up on The Field West of Amherst until the monsters there killed it (12-24).
+    max_reach = 7.5
+
     def __init__(self, key, minimap_platforms, log=print, fixed=None):
         """fixed = the map's real floors from the game data (Platforms whose ids are foothold
         ids): then the floors are exactly those, never added to, merged, split or dropped -
@@ -142,43 +148,6 @@ class WorldMap:
                 self._new(p.x0, p.x1, p.level, prof)
                 added += 1
         return added
-
-    def sync_wz(self, wz_plats):
-        """Line the learned map up with the game's own floors (wzmaps.py): never-stood-on
-        platforms take the exact shape of the real floor they match, ones that match no real
-        floor (tree tops, misread grass) are dropped, and real floors written off as unreachable
-        get another chance. Stood-on platforms keep what was learned."""
-        def match(d):
-            mid = (d["x0"] + d["x1"]) / 2
-            for p in wz_plats:
-                if min(d["x1"], p.x1) - max(d["x0"], p.x0) >= -1 and \
-                        abs(p.level_at(min(max(mid, p.x0), p.x1)) - _lvl_at(d, min(max(mid, p.x0), p.x1))) <= 2.5:
-                    return p
-            return None
-        dropped = revived = snapped = 0
-        for d in list(self.plats.values()):
-            p = match(d)
-            if p is None:
-                if not d["confirmed"] and not d.get("dead"):
-                    d["dead"] = True
-                    d["note"] = "not a floor in the game data"
-                    dropped += 1
-                continue
-            d["wz"] = True
-            if d.get("dead") and not d["confirmed"] and d.get("note") != "not a floor in the game data":
-                d["dead"], d["tries"] = False, 0
-                revived += 1
-            if not d["confirmed"]:
-                dot = mapgraph.DOT_ABOVE_SURFACE
-                new = (round(p.x0, 1), round(p.x1, 1), round(p.level, 2),
-                       [[round(a, 1), round(b - dot, 2)] for a, b in p.profile])
-                if (d["x0"], d["x1"], d["level"], d.get("profile") or []) != new:
-                    d["x0"], d["x1"], d["level"], d["profile"] = new
-                    snapped += 1
-        self.dirty = True
-        self.save(force=True)
-        self.log(f"[map] lined up with the game data: {snapped} floors reshaped, {dropped} not real, "
-                 f"{revived} given another chance")
 
     def live(self):
         return [d for d in self.plats.values() if not d.get("dead")]
@@ -700,8 +669,19 @@ class Graph:
                     self.world.dirty = True
                     continue
                 out[(b, kind)] = (self.by_id[b], (kind, e["x"]))
+        if self.world.max_reach is not None:
+            for (qid, kind), (q, (_, x)) in list(out.items()):
+                e = self.world.edges.get((p.id, qid, kind))
+                if kind == "climb" and not (e and e["ok"]) and self._hangs(p, x) > self.world.max_reach:
+                    del out[(qid, kind)]
         self._moves[p.id] = list(out.values())
         return self._moves[p.id]
+
+    def _hangs(self, p, x):
+        """How far above floor p the rope at x ends (0 if there's no such rope)."""
+        near = [c for c in self.ropes if abs(c["x"] - x) <= 1.0
+                and abs(p.level_at(min(max(c["x"], p.x0), p.x1)) - c["bottom"]) <= 3]
+        return min((c.get("reach") or 0.0 for c in near), default=0.0)
 
     # ---- moves on a fixed (game data) map ------------------------------------------------
     LEAP_STEP = 0.5          # minimap px between take-off spots tried

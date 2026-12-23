@@ -77,20 +77,6 @@ def describe(steps):
     return [f"{idx[a]['name']} --[{p['name']}]--> {idx[b]['name']}" for a, p, b in steps]
 
 
-def reachable_names(src):
-    """Names of all maps reachable from src, for the panel's list."""
-    g = graph()
-    seen, q = {src}, deque([src])
-    while q:
-        m = q.popleft()
-        for _, to in g.get(m, []):
-            if to not in seen:
-                seen.add(to)
-                q.append(to)
-    idx = wzmaps.index()
-    return sorted({idx[m]["name"] for m in seen if m != src and idx[m]["name"]})
-
-
 # ---- a picture of the graph -----------------------------------------------------------------
 LAYOUT_FILE = wzmaps.WZ_DIR / "graph_layout.json"
 
@@ -318,108 +304,63 @@ def enter_portal(c, n, x, log=print, touch=False):
 
 
 class Fighter:
-    """Clears monsters out of the way while travelling, with the hunter's detector. Monsters on
-    our floor that touch us or stand within REACH px get hit; it never chases further, and
-    spends at most BUDGET seconds a call. Travelling through monster maps without fighting got
-    the bot knocked off narrow ledges again and again (The Forest South of Ellinia)."""
+    """Clears monsters out of the way while travelling, with the hunting loop (stage_brain.MapBrain,
+    one per map). Monsters on our floor in reach, or within REACH px ahead, get fought; it never
+    chases further, and spends at most BUDGET seconds a call. Travelling through monster maps
+    without fighting got the bot knocked off narrow ledges again and again (The Forest South of
+    Ellinia)."""
     REACH = 160          # screen px: monsters this close on our floor are dealt with
     BUDGET = 6.0         # s per call
 
     def __init__(self, log=print):
+        self.log, self.brain = log, None
+        self.clean_at = 0.0       # last time a look found nothing near
+        self.load()
+
+    def load(self):
+        """The detector and the app's settings (attack range, potions, monster rules)."""
         import json
-        from hunt import pick_weights
         from detect import YoloDetector
+        from hunt import pick_weights
         root = Path(__file__).resolve().parents[1]
         try:
-            model = json.loads((root / "settings.json").read_text()).get("model", "auto")
+            self.settings = json.loads((root / "settings.json").read_text())
         except (OSError, ValueError):
-            model = "auto"
+            self.settings = {}
+        model = self.settings.get("model", "auto")
         weights = pick_weights(root / "runs/detect/runs", None if model == "auto" else model)
-        from hunt import ATTACK_RANGE
-        try:
-            st = json.loads((root / "settings.json").read_text())
-        except (OSError, ValueError):
-            st = {}
-        rng = st.get("attack_range")
-        self.attack_range = ATTACK_RANGE
-        if str(rng).strip().lower() in ("auto", "", "none"):
-            import weapon_reach              # the weapon's reach from the game data (centre distance)
-            r = weapon_reach.reach(weapon_reach.weapon_for(st.get("weapon"), st.get("profile")))
-            if r:
-                self.attack_range = r["far"] + 18
-        else:
-            try:
-                self.attack_range = float(rng)
-            except (TypeError, ValueError):
-                pass
-        self.d = YoloDetector(weights=str(weights)) if weights else None
-        self.log = log
-        self.kills = 0
-        self._char = False
-        self.clean_at = 0.0       # last time a look found nothing near
+        if not weights:
+            raise RuntimeError("no trained model")
+        self.d = YoloDetector(weights=str(weights))
+
+    def on_map(self, c, n, e):
+        """A new map: the loop needs its floors."""
+        self.brain, self.clean_at = self.make(c, n, e), 0.0
+
+    def make(self, c, n, e):
+        from stage_brain import MapBrain
+        b = MapBrain(c, n, e, self.d)
+        b.use_settings(self.settings)
+        b.potion_key = self.settings.get("potion_key") or None
+        return b
 
     def ahead(self, c, direction):
-        """One look while walking (the key stays held): a monster on our floor within REACH
-        in the direction we're going, or within swinging range either side -> True (stop and
-        clear). Nothing -> False, and clear() can skip its own look for a moment."""
-        if self.d is None:
-            return False
-        from hunt import SAME_LEVEL, looks_like_loot
-        frame = c.vision.frame()
-        if not self._char:
-            self.d.use_character(frame, log=lambda *a: None)
-            self._char = True
-        p = self.d.player(frame)
-        if p is None:
-            return False
-        sign = 1 if direction == "right" else -1
-        for m in self.d.monsters(frame):
-            if looks_like_loot(m) or abs(m.y - (p[1] - 12)) >= SAME_LEVEL:
-                continue
-            dx = (m.x - p[0]) * sign
-            if -self.attack_range - 10 <= dx <= self.REACH:
-                return True
+        """One look while walking (the key stays held): True = stop, there's something to fight.
+        Nothing -> False, and clear() can skip its own look for a moment."""
+        self.brain.within = self.REACH
+        if self.brain.in_the_way(direction):
+            self.clean_at = 0.0          # (or clear() would skip it: "just looked, nothing near")
+            return True
         self.clean_at = time.time()
         return False
 
     def clear(self, c):
-        """Hit monsters in the way until none are left nearby (or the budget runs out).
+        """Fight what's in the way until nothing is left nearby (or the budget runs out).
         Returns the number of swings."""
-        if self.d is None:
-            return 0
         if time.time() - self.clean_at < 0.6:
             return 0                     # just looked while walking: nothing near
-        from capture import mp_fraction
-        from hunt import SAME_LEVEL, looks_like_loot
-        end = time.time() + self.BUDGET
-        swings = 0
-        try:
-            while time.time() < end:
-                frame = c.vision.frame()
-                if not self._char:
-                    self.d.use_character(frame, log=lambda *a: None)
-                    self._char = True
-                p = self.d.player(frame)
-                if p is None:
-                    return swings
-                c.mp = mp_fraction(frame)
-                near = [m for m in self.d.monsters(frame) if not looks_like_loot(m)
-                        and abs(m.x - p[0]) <= self.REACH and abs(m.y - (p[1] - 12)) < SAME_LEVEL]
-                if not near:
-                    return swings
-                m = min(near, key=lambda m: abs(m.x - p[0]))
-                d = "right" if m.x > p[0] else "left"
-                if abs(m.x - p[0]) > self.attack_range + 10:
-                    c.tap(d, hold=0.12, after=0.02)          # step toward it
-                    continue
-                if swings == 0:
-                    self.log(f"  clearing a {m.name.replace('_', ' ')} out of the way")
-                c.face(d)
-                c.attack(times=1)
-                swings += 1
-        finally:
-            c.release_all()
-        return swings
+        self.brain.within = self.REACH
+        return self.brain.fight_off(self.BUDGET)
 
 
 FOCUS_WAIT = 120     # s to wait for MapleStory to be the active window again
@@ -530,6 +471,8 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         m, tf = n.wz, n.wz_tf
         e = Explorer(c, n, climb_source=lambda f: [], verbose=True)
         e.log = log
+        if fighter is not None:
+            fighter.on_map(c, n, e)
         px = tf.x(portal["x"])
         # a touch portal hanging in the air with a rope through it (Henesys Hunting Ground I ->
         # II): it's reached by climbing that rope - go to the rope's foot instead
@@ -565,8 +508,9 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
             return fighter is not None and fighter.ahead(c, direction)
 
         went = False
+        n.off_rope_top()                               # (stopped mid-climb the last time)
         end = time.time() + 600
-        moved_at, last_pos = time.time(), None
+        moved_at, last_pos, barks = time.time(), None, []
         while time.time() < end:
             if stop_event is not None and stop_event.is_set():
                 return False
@@ -586,7 +530,11 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
                 c.jump()
                 time.sleep(0.8)
                 e.failed.clear()
-                getattr(e.world, "skip_until", {}).clear()
+                # moves given up for a while ("trying other ways") stay given up, the first time:
+                # forgetting them sent it straight back to the rope it couldn't reach
+                barks = [t for t in barks if time.time() - t < 120] + [time.time()]
+                if len(barks) >= 2:
+                    getattr(e.world, "skip_until", {}).clear()
                 e.moves_to_target = 0
                 e.rebuild()
                 moved_at = time.time()

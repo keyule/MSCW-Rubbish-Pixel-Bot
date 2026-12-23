@@ -32,7 +32,10 @@
    "rope_top": 46.9,
    "rope_bottom": 56.3,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 3,
+   "jg_miss": 0,
+   "x_caught": 121.94
   },
   {
    "seen": false,
@@ -112,7 +115,9 @@
    "rope_top": 17.6,
    "rope_bottom": 29.8,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 1,
+   "jg_miss": 0
   },
   {
    "seen": false,
@@ -160,7 +165,10 @@
    "rope_top": 61.1,
    "rope_bottom": 69.5,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 23,
+   "jg_miss": 0,
+   "x_caught": 86.19
   },
   {
    "seen": false,
@@ -176,7 +184,10 @@
    "rope_top": 31.5,
    "rope_bottom": 42.3,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 40,
+   "jg_miss": 0,
+   "x_caught": 41.18
   },
   {
    "seen": false,
@@ -208,7 +219,10 @@
    "rope_top": 30.0,
    "rope_bottom": 43.3,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 9,
+   "jg_miss": 0,
+   "x_caught": 67.64
   },
   {
    "seen": false,
@@ -256,7 +270,10 @@
    "rope_top": 45.1,
    "rope_bottom": 58.2,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 28,
+   "jg_miss": 0,
+   "x_caught": 34.07
   },
   {
    "x": 50.5,
@@ -319,5 +336,7 @@
  "minimap_size": [
   143,
   98
- ]
+ ],
+ "map_dx": 1.24,
+ "map_dx_n": 96
 }

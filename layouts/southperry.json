@@ -17,7 +17,7 @@
    "rope_bottom": 119.2,
    "dead": false,
    "tries": 0,
-   "jg_ok": 2,
+   "jg_ok": 3,
    "jg_miss": 0
   },
   {
@@ -51,9 +51,9 @@
    "rope_bottom": 111.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 5,
+   "jg_ok": 7,
    "jg_miss": 0,
-   "x_caught": 143.66
+   "x_caught": 143.59
   },
   {
    "seen": false,
@@ -126,6 +126,6 @@
   210,
   138
  ],
- "map_dx": 1.76,
- "map_dx_n": 3
+ "map_dx": 2.25,
+ "map_dx_n": 5
 }

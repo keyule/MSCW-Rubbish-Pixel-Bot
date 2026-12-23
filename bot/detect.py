@@ -89,6 +89,8 @@ class Detector:
         tag = _load_rgb(TEMPLATES / "nametag.png")
         self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
 
+    character = None         # who use_character found (a new map's loop needn't ask again)
+
     def use_character(self, frame, log=print):
         """Match the name tag of whoever is logged in: read the name off the status bar and
         use templates/nametag_<name>.png - cut from the status bar's name the first time a
@@ -111,7 +113,7 @@ class Detector:
                 path, prev = tags[-1], tags[-1].stem[len("nametag_"):]
             tag = _load_rgb(path)
             self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
-            self._last_player = None
+            self._last_player, self.character = None, prev
             log(f"character: can't read the name on the status bar - using the last one, {prev}")
             return prev
         name, (x0, y0, x1, y1) = got
@@ -139,6 +141,7 @@ class Detector:
         self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
         self._last_player = None
         log(f"character: {name}")
+        self.character = name
         return name
 
     @staticmethod

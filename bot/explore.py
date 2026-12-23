@@ -66,6 +66,7 @@ SWEEP_LEG = 6.0        # minimap px walked per step when sweeping a platform
 RUN_INTO_MOVE = 8.0    # minimap px before a running move where a walk hands over to it, moving
 STAY_WAIT = 8.0        # s: stay mode waits this long on a floor that's all in view, then the next
 SWEEP_SEEN_MARGIN = 80  # screen px: the sweep ends once its far point is this far inside the view
+FELL = 3.0            # s further from the target than at the last move: we fell off
 MAX_MOVES = 8          # moves toward one target before giving up on it for now
 LIVE_MAP = Path(__file__).resolve().parents[1] / "logs" / "live_map.png"
 
@@ -447,16 +448,6 @@ class Explorer:
         if not others and abs(p[1] - lvl) <= 1.2:
             v.anchor_y(lvl)
 
-    def climbable_here(self, cur):
-        """A verified rope/ladder from this platform that leads to solid ground (for resting:
-        HP doesn't regenerate while hanging), or None."""
-        for c in self.n.layout.climbables:
-            if c.get("dead") or not c.get("verified", True) or not c.get("top_known", True):
-                continue
-            if cur and cur.contains(c["x"], c["bottom"], tol=3):
-                return c
-        return None
-
     # ---- ropes ---------------------------------------------------------------------------
     def observe_ropes(self, frame, player_screen, player_mm, every=1.5):
         """Look for ropes on screen and add the useful ones to the map (rate-limited)."""
@@ -821,30 +812,46 @@ class Explorer:
         sp = getattr(self, "spawn_on", None)
         return not sp or p.id in sp
 
+    def across_gap(self, p, q, kind):
+        """A "walk" between floors that don't touch, on a map whose floors are known exactly, that
+        never worked: a guess meant for maps read off the minimap (A Split Road: floor 14 "walks"
+        34 px through the air to ledge 20146, so that quiet ledge looked busy)."""
+        return (kind == "walk" and self.world.fixed and max(q.x0 - p.x1, p.x0 - q.x1) > 0.6
+                and not (self.world.edges.get((p.id, q.id, kind)) or {}).get("ok"))
+
     def spawn_reach(self):
         """{floor id: spawns on it or on floors you can walk onto it from} - monsters wander
         along connected floors, so a spawn-free floor next to a busy one isn't quiet."""
         sp = getattr(self, "spawn_on", None) or {}
-        group, out = {}, {}
+        out, by_id, joined = {}, {p.id: p for p in self.graph.platforms}, {}
+        # a walk_off drops onto q, monsters can't climb back up - but floors a plain walk joins
+        # count both ways, also up the small steps between them: an Orange Mushroom went up two of
+        # ~60 screen px in a second (The Field West of Amherst, 12-24: a step between two mushroom
+        # floors, "walk" only downhill, passed for a quiet ledge)
+        for a in self.graph.platforms:
+            for q, (kind, _) in self.graph.moves(a):
+                if kind == "walk" and not self.across_gap(a, q, kind):
+                    joined.setdefault(a.id, set()).add(q.id)
+                    joined.setdefault(q.id, set()).add(a.id)
         for p in self.graph.platforms:
-            if p.id in group:
+            if p.id in out:
                 continue
-            todo, members = [p], []
-            group[p.id] = p.id
+            todo, seen = [p.id], {p.id}
             while todo:
-                a = todo.pop()
-                members.append(a)
-                for q, (kind, _) in self.graph.moves(a):
-                    if kind in ("walk", "walk_off") and q.id not in group:
-                        # both ways: a walk_off drops onto q, monsters can't climb back - but a
-                        # walk is level both ways. Only plain walks join a group
-                        if kind == "walk":
-                            group[q.id] = p.id
-                            todo.append(q)
+                for i in joined.get(todo.pop(), ()):
+                    if i not in seen and i in by_id:
+                        seen.add(i)
+                        todo.append(i)
+            members = [by_id[i] for i in seen]
             n = sum(sp.get(m.id, 0) for m in members)
             for m in members:
                 out[m.id] = n
         return out
+
+    def spawns_crossed(self, cur, dst):
+        """Monster spawns on the floors the planned route from cur to dst walks over."""
+        sp, route = getattr(self, "spawn_on", None) or {}, self.graph.route(cur, dst) or []
+        return sum(sp.get(q.id, 0) for q, _ in route[:-1])
 
     def unproven_moves(self, cur, dst):
         """How many moves on the planned route from cur to dst have never worked (None: no
@@ -864,10 +871,6 @@ class Explorer:
             n += 0 if ok or known_rope else 1
             a = q
         return n
-
-    def proven_route(self, cur, dst):
-        """True if the planned route from cur to dst uses only moves that have worked."""
-        return self.unproven_moves(cur, dst) == 0
 
     def safe_platform(self, cur, avoid=()):
         """Where to rest: a platform we've stood on (so it's real and reachable), wide enough,
@@ -914,6 +917,11 @@ class Explorer:
             seen = self.world.plats.get(p.id, {}).get("mob_seen", 0)
             hurt = self.world.plats.get(p.id, {}).get("hurt", 0)
             rest_hurt = self.world.plats.get(p.id, {}).get("rest_hurt", 0)
+            if spawn_known and not spawn_near.get(p.id, 0):
+                # nothing spawns here or can walk here: what was "seen here" stood on the floor
+                # beside it. (The Field West of Amherst, 12-24: a ledge 3 px away with 6 such
+                # sightings lost to one two floors down, through three Orange Mushrooms: dead)
+                recent, seen = False, 0
             # the trip itself is the most dangerous part (walking past monsters with low HP)
             score = 3.0 * costs[p.id] + 8.0 * min(seen, 15)    # monster-prone: much worse
             # long trips cost extra per second - a gradual slope, not a cliff: a flat +200 past
@@ -938,6 +946,7 @@ class Explorer:
             score += 25 * min(untried, 2) + 40 * max(0, untried - 2)   # each move that never worked
             if guess:
                 score += 40                                    # never stood on: might not exist
+                score += 12 * min(self.spawns_crossed(cur, p), 8)
             if goal is not None:
                 to_goal = self.graph.costs_from(p).get(goal.id)
                 score += REST_NEAR_GOAL * (to_goal if to_goal is not None else 60)
@@ -1017,6 +1026,8 @@ class Explorer:
         return cache[1][key]
 
     def choose(self, cur, monster_plats, costs):
+        if self.rounds is not None:
+            return self.round_stop(cur, costs)
         now = time.time()
         reach = [p for p in self.graph.platforms
                  if p is not cur and p.id in costs and self.failed.get(p.id, 0) <= now
@@ -1125,6 +1136,49 @@ class Explorer:
             return min(unmapped, key=lambda p: costs[p.id] - 0.5 * (cur.level - p.level)),                 "never stood there - mapping it"
         return None, None
 
+    # ---- rounds: every floor of a set, nearest first, each walked end to end (Get to 21) -----------
+    rounds = None          # the floors' ids; None: laps or stay mode, as set in the app
+    round_over = False     # every one of them is done: whoever hunts calls next_round()
+
+    retry_failed = False   # a round isn't over before a floor it couldn't get to is tried again
+
+    def start_rounds(self, floors):
+        self.rounds, self.round_n = set(floors), 0
+        self.next_round()
+
+    def next_round(self):
+        self.swept, self.round_over, self._again, self._falls = set(), False, set(), 0
+        if self.retry_failed:                     # (what went wrong last round is no reason now)
+            for i in self.rounds or ():
+                self.failed.pop(i, None)
+        self.round_n += 1
+        self.target, self.sweep_to = None, None
+        self.log(f"[round] {self.round_n}: {len(self.rounds)} floor(s)")
+
+    def round_stop(self, cur, costs):
+        """The nearest floor not done this round, or (None, None) - then either the round is over
+        or none of them can be reached from here."""
+        todo = [p for p in self.graph.platforms if p.id in self.rounds and p.id not in self.swept
+                and p.id in costs]
+        left = [p for p in todo if self.failed.get(p.id, 0) <= time.time()]
+        if not left and self.swept and self.retry_failed:
+            # set aside after a failed trip, never seen this round: one more go
+            left = [p for p in todo if p.id not in self._again]
+            for p in left:
+                self._again.add(p.id)
+                self.failed.pop(p.id, None)
+        if not left and self.swept:
+            self.round_over = True
+            return None, None
+        if not left:                                  # all set aside after failed trips: again, then
+            for p in todo:
+                self.failed.pop(p.id, None)
+            left = todo
+        if not left:
+            return None, None
+        p = min(left, key=lambda p: costs[p.id])
+        return p, f"round {self.round_n}, {len(left)} floor(s) to go"
+
     # ---- laps: a round of the spawn floors, planned from the game data ---------------------------
     lap_mode = False       # set by the hunter (settings "rotation")
     LAP_SKIP = 0.3         # chance a floor with few spawns (<= 2) is left out of a lap
@@ -1138,6 +1192,7 @@ class Explorer:
             p.last_visit = 0.0
         self.mob_last = {}
         self.lap, self.lap_order, self.lap_reuse = None, None, 0
+        self.swept = set()
         self.target, self.sweep_to = None, None
         self.started = time.time()       # (no floor is "overdue" just because of the old channel)
         self.log("[lap] new channel: floor visits and the lap start over")
@@ -1224,9 +1279,24 @@ class Explorer:
         return p, ("not visited for a while" if stale_only else "patrolling")
 
     # ---- moving -------------------------------------------------------------------------------
+    _closest = (None, 0.0)       # (floor, seconds): the nearest we've been to the target so far
+    _left, _falls = 0.0, 0       # seconds to go at the last move; falls forgiven this round
+
     def go(self, cur, target):
         if cur is not None and cur.id == target.id:
             self.moves_to_target = 0              # standing on it: it's been reached
+        elif cur is not None:
+            # getting closer: only moves that don't are counted. (From the portal to the Orange
+            # Mushrooms is 8 moves when all goes well: one hit on the way and it gave up, 12-24)
+            left, (to, best) = self.graph.costs_from(cur).get(target.id), self._closest
+            if left is not None:
+                # knocked off, all the way down: the way back alone is longer than the limit (an
+                # Orange Mushroom hit it off its ledge, and the wounded mushroom was left, 12-24)
+                fell = self.retry_failed and to == target.id and left > self._left + FELL and self._falls < 2
+                self._falls += fell
+                if fell or to != target.id or not self.moves_to_target or left < best - 0.5:
+                    self._closest, self.moves_to_target = (target.id, left), 0
+                self._left = left
         self.moves_to_target += 1
         # exploring goals sit across the map, past the busy floors: 8 moves ran out one jump short
         limit = 2 * MAX_MOVES if (self.target_why or "").startswith("never stood there") else MAX_MOVES
@@ -1827,38 +1897,6 @@ class Explorer:
         self.target_why = "getting out of here"
         return self.execute(cur, q, kind, x)
 
-    def practice_step(self, frame=None, player_screen=None):
-        """Practice mode: instead of hunting across the map, work through moves never tried
-        yet - from here if there are any, otherwise from the nearest platform that has some -
-        and record how each one really goes."""
-        if frame is not None:
-            x0, y0, x1, y1 = self.c.vision.minimap
-            self.last_minimap = frame[y0:y1, x0:x1].copy()
-            self.observe_ropes(frame, player_screen, self.n.pos())
-        p, cur = self.here()
-        if p is None or cur is None:
-            return self.step(set(), frame, player_screen)    # (handles "not on a known platform")
-        self.draw()
-        todo = self.untried(cur)
-        if todo:
-            q, (kind, x) = min(todo, key=lambda t: self.graph.cost(cur, t[0], *t[1]))
-            left = sum(len(self.untried(pp)) for pp in self.graph.platforms if pp.confirmed)
-            self.log(f"practice: {kind} {cur.id} -> {q.id} at x={x:.1f} ({left} untried moves from known platforms)")
-            self.target_why = "practising moves"
-            return self.execute(cur, q, kind, x)
-        costs = self.graph.costs_from(cur)
-        more = [pp for pp in self.graph.platforms
-                if pp is not cur and pp.id in costs and self.failed.get(pp.id, 0) <= time.time()
-                and self.untried(pp)]
-        if not more:
-            self.log("practice: every move from the platforms we can reach has been tried")
-            return self.step(set(), frame, player_screen)
-        t = min(more, key=lambda pp: costs[pp.id])
-        if self.target is None or self.target.id != t.id:
-            self.target, self.target_why, self.moves_to_target = t, "practising moves from there", 0
-            self.log(f"practice: going to platform {t.id} - it has {len(self.untried(t))} untried moves")
-        return self.go(cur, t)
-
     def floor_group(self, start):
         return self.graph.floor_group(start, getattr(self, "spawn_on", None))
 
@@ -2113,14 +2151,20 @@ class Explorer:
                 self.c.move_to(p[0] + step, tol=1.0, timeout=2.0 + abs(step) * 0.3, on_tick=tick)
                 now = self.n.pos()
                 if now is None or abs(now[0] - before) < 0.5:        # blocked: done sweeping
+                    if self.rounds is not None:
+                        if getattr(self.c, "interrupted", False):
+                            return True              # (stopped to fight, not blocked: it goes on after)
+                        self.swept.add(cur.id)
                     self.target, self.sweep_to = None, None
                 return True
             self.target, self.sweep_to = None, None
+            if self.rounds is not None:
+                self.swept.add(cur.id)
         mob_ids = {m.id for m in monster_plats}
         exploring = (self.target_why or "").startswith("never stood there")
         held = time.time() - getattr(self, "target_since", 0)
         if (self.target is not None and mob_ids and self.target.id not in mob_ids and not exploring
-                and held > TARGET_COMMIT):
+                and self.rounds is None and held > TARGET_COMMIT):
             # monsters turned up somewhere else: switch only if they're much closer, or we've
             # been after this target a while (switching on every sighting made it flip-flop
             # between platforms, climbing up and down the same rope)
@@ -2131,6 +2175,8 @@ class Explorer:
         if self.target is None or self.target.id not in costs:
             self.target, why = self.choose(cur, monster_plats, costs)
             self.target_since = time.time()
+            if self.round_over:
+                return False
             if self.target is None:
                 ropes = self.rope_frontier(cur, costs)
                 if ropes:

@@ -11,7 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from capture import map_slug, read_map_title, window_rect
+from capture import map_slug, read_map_title
 
 LAYOUTS = Path(__file__).resolve().parents[1] / "layouts"
 SCREEN_PER_MM = 16.0   # default screen px per minimap px (measured on Snail Hunting Ground I)
@@ -613,6 +613,20 @@ class Navigator:
             # only count it if holding Up actually moved us up
             return bool(before and after and after[1] < before[1] - 0.5)
         return False
+
+    def off_rope_top(self):
+        """Hanging on a rope or ladder right under its top reads as standing on the floor there (it's
+        1 px lower), but the arrows do nothing: stopped mid-climb and started again, it "walked" on
+        the spot under Maria's ledge for a minute (12-24). So near the top of one, hold Up for a
+        moment: that climbs the last bit, and does nothing if we do stand there. True if it moved us."""
+        p = self.pos()
+        if p is None or self.near_portal(*p):          # (Up would take us through)
+            return False
+        if not any(abs(p[0] - c["x"]) <= 2.0 and -1.0 <= p[1] - c["top"] <= 3.0 and c.get("top_exit", True)
+                   for c in self.layout.climbables):
+            return False
+        after = self._climb_until_stop()
+        return bool(after and after[1] < p[1] - 0.5)
 
     def hang_on(self, x, bounds=None, climb_for=0.5):
         """Grab the rope/ladder at x and stop part-way up (safe from ground monsters)."""

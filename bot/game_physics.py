@@ -41,10 +41,6 @@ def constants():
     return out
 
 
-def fall_speed():
-    return constants()["fallSpeed"]
-
-
 def fall_dy(t, v0=None, g=None, cap=None):
     """Height (screen px, + = below the start) t s after leaving the ground going up at v0
     (0 = stepping off / dropping through), falling no faster than the game's fallSpeed."""
@@ -79,10 +75,6 @@ def fall_time(dy, v0=None, g=None, cap=None):
 def jump_height():
     k = constants()
     return k["jumpSpeed"] ** 2 / (2 * k["gravityAcc"])
-
-
-def walk_time(px):
-    return abs(px) / constants()["walkSpeed"]
 
 
 def variants():

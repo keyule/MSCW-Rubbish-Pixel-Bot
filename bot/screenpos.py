@@ -38,6 +38,7 @@ AGREE_PX = 2.0             # patches this close to the median shift agree with i
 MIN_AGREE = 3
 TAG_SCORE = 0.6
 FRESH_S = 0.08             # a reading older than this isn't used (fall back to the dot)
+HIDDEN_FOR = 10.0          # s the name tag may be hidden with its spot worked out from the camera
 DOT_LAG = 0.12             # minimap px of slack around the dot's pixel (it can lag a frame)
 UI_BOTTOM = 170            # px at the bottom of the window with the chat/status bar
 SKIP_RIGHT = 245           # px on the right with the quest helper (top part)
@@ -72,6 +73,8 @@ class Tracker:
         self.last_dot = None
         self.last_tag = None
         self.cam_bad = 0
+        self.known = None                  # (t, x_mm, dot y, world x, world y) with the tag last seen
+        self.me = None                     # (t, tag x, tag y) on screen, also while it's hidden
 
     def set_scale(self, scale):
         if scale and abs(float(scale) - self.scale) > 1e-6:
@@ -122,6 +125,26 @@ class Tracker:
         r = self.latest
         return bool(r and time.time() - r[0] <= max_age and r[3])
 
+    def on_screen(self, max_age=0.25):
+        """(x, y) of the name tag's top centre on screen - worked out from the camera and the
+        minimap dot while something hides it (a plant drawn in front of the character) - or None."""
+        me = self.me
+        return (me[1], me[2]) if me is not None and time.time() - me[0] <= max_age else None
+
+    def _hidden(self, dot, t):
+        """Where the hidden name tag is in the world (screen px, like cam): where it was last
+        seen, moved as far as the dot has moved. The dot's pixel is 16 screen px wide: x is kept
+        where it was until the dot says otherwise, so it's ~8 px off at most while walking."""
+        if self.known is None or t - self.known[0] > HIDDEN_FOR or self.cam is None:
+            return None
+        t0, x, dy, wx, wy = self.known
+        now_x = min(max(x, dot[0] - 0.5), dot[0] + 0.5)
+        up = dot[1] - dy
+        if now_x != x or abs(up) >= 1:
+            wx, wy = wx + (now_x - x) * self.scale, wy + (up * self.scale if abs(up) >= 1 else 0)
+            self.known = (t0, now_x, dot[1] if abs(up) >= 1 else dy, wx, wy)
+        return wx, wy
+
     # ---- the loop -----------------------------------------------------------------------
     def _run(self):
         while not self.stop.is_set():
@@ -164,15 +187,24 @@ class Tracker:
         with self.lock:
             self.stats["frames"] += 1
             tag = self._find_tag(f)
-            cam = self._camera(f, tag) if tag is not None else None
-            if tag is None:
+            hidden = self._hidden(dot, t) if tag is None else None
+            if tag is not None:
+                cam = self._camera(f, tag)
+                self.me = (t, tag[0], tag[1])
+            else:
                 self.stats["tag_lost"] += 1
+                # (keep following the scenery, or the camera is lost too when the tag is back)
+                cam = self._camera(f, (hidden[0] - self.cam[0], hidden[1] - self.cam[1])) if hidden else None
+                if cam is not None and self.known is not None:
+                    self.me = (t, hidden[0] - cam[0], hidden[1] - cam[1])
             if tag is not None and cam is not None:   # world position in screen px, unpinned
                 self.raw = (t, tag[0] + cam[0], tag[1] + cam[1])
                 self.raw_hist.append((t, self.raw[2]))
                 while self.raw_hist and t - self.raw_hist[0][0] > 0.3:
                     self.raw_hist.pop(0)
             x = self._fuse(dot, tag, cam, 0)
+            if tag is not None and cam is not None:
+                self.known = (t, x if x is not None else dot[0], dot[1], tag[0] + cam[0], tag[1] + cam[1])
             # (height stays the dot's: fused from the screen it drifted up to ~19 screen px
             # during jumps - the camera's vertical follow fooled it - and jumps measured with
             # it came out 15 px too low)
@@ -316,6 +348,7 @@ class Tracker:
         if self.cam_bad >= 4:                     # start again from here: the dot re-pins it
             self.stats["resets"] += 1
             self.cam, self.offset, self.patches = (0.0, 0.0), [None, None], []
+            self.known = None                     # (the world's zero moved)
             self._pick_patches(f, g, tag, N_PATCHES)
             self.cam_bad = 0
         return None

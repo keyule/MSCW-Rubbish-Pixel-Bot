@@ -154,7 +154,7 @@ window closes.
 ## For developers: how it works
 
 ```
-capture.py --frame--> detect.py (YOLO) --monsters / player / items / ropes / floors--> hunt.py
+capture.py --frame--> detect.py (YOLO) --monsters / player / items / ropes / floors--> brain.py
    | minimap, player dot, HP/MP/EXP bars, map name (OCR)                                  |
    |                                                                                      v
    +--------> nav.py / explore.py / worldmap.py / mapgraph.py / moves.py  <-- where to go next
@@ -162,17 +162,25 @@ capture.py --frame--> detect.py (YOLO) --monsters / player / items / ropes / flo
                                                  controller.py (Interception keys) <------+
 ```
 
-One tick of `Hunter.tick()` (`hunt.py`):
+One loop does all the hunting (`Brain.tick()` in `brain.py`): about 10 times a second it takes a
+screenshot, decides what is worth doing now, and does a bit of it. The same decision is asked
+again while it walks, so a monster on the way is fought, not walked past. In order:
 
-1. **Where am I** - the minimap dot gives the map position, the name tag the screen position.
-   The map name (OCR) is the key for everything saved about a map in `layouts/`.
-2. **Fight** - lock onto the nearest real monster on our floor, walk into range, swing. A kill
-   counts when a "You received EXP" message appears (`loot.py`).
-3. **Loot** - walk to drops on our floor and sweep kill spots, checking for monsters all the way.
-4. **Move** - nothing to fight here: `explore.py` picks the next floor (rotation mode) and plans
-   a route over the map graph (`worldmap.py`), with jumps simulated against the real walls.
-5. **Look after itself** - potions, buffs/pet timers, resting; `watch.py` notices death, other
-   players and runes, and `alert.py` sounds the alarm for event pop-ups.
+1. **Look** - the minimap dot gives the map position, the name tag the screen position. The map
+   name (OCR) is the key for everything saved about a map in `layouts/`.
+2. **Look after itself** - potions, buffs/pet timers, resting (`hunt.py`); `watch.py` notices death,
+   other players and runes, and `alert.py` sounds the alarm for event pop-ups.
+3. **Fight** - the nearest real monster on our floor: walk into range, hold the attack key until
+   it's dead. A kill counts when a "You received EXP" message appears (`loot.py`).
+4. **Loot** - nothing to fight: walk to the drops on our floor.
+5. **Move** - nothing left here: `explore.py` picks the next floor (rotation mode) and plans a
+   route over the map graph (`worldmap.py`), with jumps simulated against the real walls.
+
+Get to 21 (`get21.py`, takes a new character through the beginner maps) and the fights on trips
+between maps (`travel.py`) run this same loop through `stage_brain.py`, which only changes what
+counts as worth fighting and where to rest. Get to 21 fights only where it trains:
+walking to another map or a quest NPC it walks past monsters, and rests on a quiet ledge when HP
+is low.
 
 ### Folders
 
@@ -181,7 +189,7 @@ One tick of `Hunter.tick()` (`hunt.py`):
 | (main folder) | `app.py` (run this), `setup.bat`, `start.bat`, `requirements.txt`, your `settings.json` |
 | `bot/` | everything the bot runs on - the files below |
 | `training/` | building datasets, labelling and training the detector |
-| `tools/` | extras the bot doesn't use while running: `sim_stay.py` (offline simulator, below), `mouse.py` |
+| `tools/` | extras the bot doesn't use while running: `sim.py` (offline simulator, below), `calibrate_jumps.py`, `mouse.py` |
 | `layouts/` | what the bot knows per map (learned moves, your corrections, kill tallies) and `layouts/wz/`, the map data read from the game |
 | `templates/` | small pictures the bot matches (damage digits, rope) and pictures read from the game |
 | `runs/detect/runs/` | trained detector models (`maple13a` is the one in use) |
@@ -194,8 +202,11 @@ or `python training/train.py`.
 
 | file | what it does |
 |---|---|
-| `../app.py` | the Mesos Watch window (Tk), settings, hotkeys, starts the `Hunter`. `python app.py --minutes=N` runs without a window. |
-| `hunt.py` | the hunting loop: targets, attacks, kill counting, looting, potions, timers, resting, unsticking. |
+| `../app.py` | the Mesos Watch window (Tk), settings, hotkeys, starts the `Brain`. `python app.py --minutes=N` runs without a window. |
+| `brain.py` | the hunting loop: look, decide (fight / loot / move on), act. |
+| `hunt.py` | what the loop stands on (`Hunter`): telling real monsters from misreadings, kill counting, buffs, resting, channel changes, unsticking. |
+| `stage_brain.py` | the same loop for Get to 21's stages and for fights on trips. |
+| `get21.py` | Get to 21: the stages, their quests and NPC talks, dying and coming back. |
 | `explore.py` | moving around the map: rotation modes, floor sweeps, executing moves (walk, jump, climb, drop...). |
 | `worldmap.py` | the map graph: floors, moves that worked/failed, route planning. |
 | `mapgraph.py` | `Platform` and the rules for which moves exist between floors. |
@@ -219,8 +230,8 @@ or `python training/train.py`.
   Hunting quality depends on the detector knowing that map's monsters (see training).
 - **Moves the bot gets wrong** - mark a rope or move as dead/works in the Map tab; corrections
   go to `layouts/<map>_hints.json` and the running bot picks them up.
-- **Tuning** - constants are at the top of `bot/hunt.py` and `bot/explore.py`, each with a comment on
-  why it has that value.
+- **Tuning** - constants are at the top of `bot/brain.py`, `bot/hunt.py` and `bot/explore.py`, each with a
+  comment on why it has that value.
 - **Debugging a run** - read the newest `logs/hunt_*.log` (`stats:` at the end); `logs/live_map.png`
   shows the map the bot believes in.
 
@@ -228,20 +239,21 @@ or `python training/train.py`.
 
 ### Testing offline: the simulator
 
-`tools/sim_stay.py` runs the real hunter and explorer code against a fake game built from the
-map's game data: no game window, no keys pressed, and a 10-minute run takes about 20 seconds.
-Monsters wander, take two hits and knock the character back. Every so often it is pushed off
-its floor on purpose. It prints how much time the bot spent on the chosen floor(s), kills there
-and elsewhere, how often it walked off by itself, and how long the way back took. It also draws
-the run to `logs/sim_stay_<floors>.png`.
+`tools/sim.py` runs the real hunting loop and explorer against a fake game built from the map's
+game data: no game window, no keys pressed, nothing saved, and 8 minutes take a few seconds.
+Monsters wander, come at you when hit, knock you back and are missed by the detector now and
+then; drops fall. It prints kills per minute, where the time went, and more, averaged over seeds.
 
 ```
-python tools/sim_stay.py --floors 30081 --minutes 10 --knock-every 45 --seed 2
+python tools/sim.py --map rockyroadi --wz 010004060 --style clear --respawn 40
+python tools/sim.py --style stay --floors 40042 --knock 45          # pushed off its floor every 45 s
+python tools/sim.py --style get21 --map snailhuntinggroundiii --wz 000000042   # HP, resting, dying
+python tools/sim.py --brain my_brain.py                             # try another version of the loop
 ```
 
-Without `--floors` it uses the Stay floors saved for the map. The screen, keys and monsters are
-faked, and the climb back up is a flat 3 s trip rather than real rope and jump moves, so it tests
-the bot's decisions, not its movement. It needs the game data from step 4.
+`--map` is a file name in `layouts/`, `--wz` the map's id in the game data (step 4). `--seed 1
+--log run.log --picture run.png` looks at one run closely. A jump or climb is a flat 1-3 s, so it
+tests the bot's decisions, not its movement.
 
 ## Training the detector
 

@@ -1,7 +1,6 @@
 import sys as _sys, pathlib as _pl  # (bot/ and training/ modules)
 _sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ("bot", "training")]
 
-import atexit
 import random
 import threading
 import time
@@ -86,15 +85,6 @@ class Mouse:
             py = mt * mt * sy + 2 * mt * e * cy + e * e * ey
             interception.move_to(int(round(px)), int(round(py)))
             time.sleep(duration / steps)
-
-    def move_screen(self, sx, sy):
-        """Move to an absolute screen pixel (when you already have screen coords)."""
-        self._guard()
-        interception.move_to(int(sx), int(sy))
-
-    def move_rel(self, dx, dy):
-        self._guard()
-        interception.move_relative(int(dx), int(dy))
 
     def click(self, x=None, y=None, button="left", clicks=1, jitter=2):
         """Click, optionally moving to window pixel (x, y) first."""

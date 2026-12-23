@@ -45,8 +45,13 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+if __name__ == "__main__":
+    # hunt.py and stage_brain.py import get21: give them this module, not a second copy of it
+    # (the copy's Died wasn't the one caught here: the character died and the run crashed)
+    sys.modules["get21"] = sys.modules["__main__"]
 import travel
 import wzmaps
+from capture import hp_fraction, mp_fraction
 
 ROOT = Path(__file__).resolve().parents[1]
 DATA = ROOT.parent / "Data"
@@ -140,7 +145,6 @@ def game_keys(jump=None, potion=None):
 # comes out (East Entrance to Mushroom Town: 30 misses, then made from 2.6 px back). get21's
 # route planners learn to take off further back. Since 2026-12-19 the main bot uses it too:
 # hunt.py installs it (_install_explorer) when it's imported.
-UNSEEN_STEP = 1.5        # s without seeing the character before taking a step to find it
 UNSEEN_RELEARN = 6.0     # ... and before learning its name tag again
 WALK_GAP_MAX = 0.6       # minimap px (~10 world px): wider gaps between floors aren't walks
 LEAP_EDGE_MARGIN = 1.5   # minimap px (~24 world px): the least distance from the edge a leap
@@ -479,35 +483,65 @@ class MobFinder:
     """Finds one kind of monster by its sprite frames from the game data (for monsters the
     detector was never trained on, like the tutorial ones). Each hit: (centre x, bottom y,
     score) in screen px."""
-    THR = 0.5
+    THR = 0.6
 
     def __init__(self, cls):
-        self.t = []
+        self.t, self.half = [], []
         for p in sorted((SPRITES / cls).glob("*.png")):
-            if p.stem.startswith("hit"):
-                continue
             img = cv2.imread(str(p), cv2.IMREAD_UNCHANGED)
             for im in (img, img[:, ::-1]):            # facing either way
+                # RGB, like the frames. (These were left in OpenCV's BGR: a clear Jr. Sentinel
+                # scored 0.67 instead of 1.0, and one just hit or half hidden by us fell under
+                # the limit - "it's gone", one punch and off to the next.)
+                rgb = np.ascontiguousarray(im[:, :, 2::-1])
                 m = (im[:, :, 3] > 128).astype(np.uint8) * 255
-                self.t.append((np.ascontiguousarray(im[:, :, :3]), cv2.merge([m, m, m])))
+                self.t.append((rgb, cv2.merge([m, m, m])))
+                if not p.stem.startswith("hit"):
+                    hm = (cv2.resize(m, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA) > 128).astype(np.uint8) * 255
+                    self.half.append((cv2.resize(rgb, None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA),
+                                      cv2.merge([hm, hm, hm])))
         if not self.t:
             raise FileNotFoundError(f"no sprites for {cls} in {SPRITES} (python bot/wz_sprites.py)")
 
-    def find(self, frame, top=40, bottom=650):
-        f = frame[top:bottom]
+    @staticmethod
+    def _peaks(f, templates, thr, most=8):
+        """[(centre x, bottom y, score)] in f, best first."""
         best = None
-        for bgr, mask in self.t:
-            r = cv2.matchTemplate(f, bgr, cv2.TM_CCOEFF_NORMED, mask=mask)
+        for img, mask in templates:
+            if img.shape[0] > f.shape[0] or img.shape[1] > f.shape[1]:
+                continue
+            r = cv2.matchTemplate(f, img, cv2.TM_CCOEFF_NORMED, mask=mask)
             r[~np.isfinite(r)] = 0
             best = r if best is None else np.maximum(best[:r.shape[0], :r.shape[1]], r[:best.shape[0], :best.shape[1]])
-        h, w = self.t[0][0].shape[:2]
+        if best is None:
+            return []
+        h, w = templates[0][0].shape[:2]
         hits = []
-        for _ in range(8):
+        for _ in range(most):
             _, mx, _, (x, y) = cv2.minMaxLoc(best)
-            if mx < self.THR:
+            if mx < thr:
                 break
-            hits.append((x + w // 2, top + y + h, float(mx)))
+            hits.append((x + w // 2, y + h, float(mx)))
             best[max(0, y - h):y + h, max(0, x - w):x + w] = -1
+        return hits
+
+    def find(self, frame, top=40, bottom=650, near=None):
+        """near=(x0, y0, x1, y1): only look there (~10 ms). Otherwise the whole screen: at half
+        size first, then each find checked at full size (the old full-size search took 0.4 s a
+        look - we walked 50 px meanwhile, into the monster)."""
+        if near is not None:
+            x0, y0 = max(0, int(near[0])), max(top, int(near[1]))
+            x1, y1 = min(frame.shape[1], int(near[2])), min(bottom, int(near[3]))
+            if x1 - x0 < 50 or y1 - y0 < 75:
+                return []
+            return [(x0 + x, y0 + y, s) for x, y, s in self._peaks(frame[y0:y1, x0:x1], self.t, self.THR)]
+        small = cv2.resize(frame[top:bottom], None, fx=.5, fy=.5, interpolation=cv2.INTER_AREA)
+        hits = []
+        for x, y, _ in self._peaks(small, self.half, self.THR - 0.15):
+            x, y = 2 * x, top + 2 * y
+            got = self.find(frame, top, bottom, near=(x - 45, y - 90, x + 45, y + 20))
+            if got and all(abs(got[0][0] - h[0]) > 20 or abs(got[0][1] - h[1]) > 20 for h in hits):
+                hits.append(got[0])
         return hits
 
 
@@ -515,20 +549,63 @@ QUEST_BOX = (1150, 128, 1378, 420)     # the Quest Helper, top right (window px;
 _ocr = None
 
 
-def quest_helper(frame):
-    """{"title": [...], "counts": [(have, need, what), ...]} read from the Quest Helper."""
+class QuestReader:
+    """Reads the Quest Helper on its own thread while hunting: ask(frame) hands it the picture and
+    returns what it read last. Reading takes ~150 ms, and the hunt stood still for it, all keys
+    let go, every few seconds."""
+
+    NOTHING = {"lines": [], "counts": []}
+
+    def __init__(self):
+        self.last, self._frame, self._on = self.NOTHING, None, True
+        self._go = threading.Event()
+        threading.Thread(target=self._run, daemon=True, name="quest reader").start()
+
+    def _run(self):
+        ocr = None                                    # (its own: the main one may be busy)
+        while self._on:
+            self._go.wait(1.0)
+            self._go.clear()
+            frame, self._frame = self._frame, None
+            if frame is not None:
+                try:
+                    if ocr is None:
+                        from capture import make_ocr
+                        ocr = make_ocr()
+                    self.last = quest_helper(frame, ocr)
+                except Exception as e:                # (one odd picture: the next one will do)
+                    print(f"  [get21] couldn't read the Quest Helper: {e}")
+
+    def ask(self, frame):
+        self._frame = frame
+        self._go.set()
+        return self.last
+
+    def stop(self):
+        self._on = False
+        self._go.set()
+
+
+def read_helper(run):
+    """The Quest Helper now - or, while hunting, as last read a few seconds ago."""
+    frame, reader = run.c.vision.frame(), getattr(run, "reader", None)
+    return reader.ask(frame) if reader is not None else quest_helper(frame)
+
+
+def quest_helper(frame, _ocr_=None):
+    """{"lines": [...], "counts": [(have, need, what), ...]} read from the Quest Helper."""
     global _ocr
-    if _ocr is None:
+    if _ocr is None and _ocr_ is None:
         from capture import make_ocr
         _ocr = make_ocr()
     x0, y0, x1, y1 = QUEST_BOX
     crop = cv2.resize(frame[y0:y1, x0:x1], None, fx=2, fy=2, interpolation=cv2.INTER_CUBIC)
-    res, _ = _ocr(np.ascontiguousarray(crop[..., ::-1]))
+    res, _ = (_ocr_ or _ocr)(np.ascontiguousarray(crop[..., ::-1]))
     lines = [t for _, t, _ in sorted(res or [], key=lambda r: r[0][0][1])]
     counts = []
     for t in lines:
         # the OCR often reads the "/" of "0 / 3" as 1, l or |
-        m = re.match(r"\s*(\d+)\s*[/|lI1]\s*(\d+)\s+(\D.*)", t)
+        m = re.match(r"\s*(\d+)\s*[/|lI1]\s*(\d+)\s*(\D.*)", t)      # (the space after it is often lost)
         if m:
             counts.append((int(m.group(1)), int(m.group(2)), m.group(3).strip()))
     return {"lines": lines, "counts": counts}
@@ -671,24 +748,6 @@ def crates_on_screen(frame, thr=0.8):
     return out
 
 
-# ---- HP ----------------------------------------------------------------------------------------
-def hp_fraction(frame):
-    """Fraction of the HP bar that is filled (0..1), or None. Like capture.hp_fraction (the
-    main bot's, left as it is), but it also counts the pale pink (224,150,147) the bar flashes
-    at low HP - the main reader sees "no bar" then, exactly when HP matters (11/66)."""
-    from capture import HP_BAR
-    x0, x1, y = HP_BAR
-    if frame.shape[0] <= y or frame.shape[1] < x1:
-        return None
-    row = frame[y, x0:x1].astype(int)
-    spread = row.max(1) - row.min(1)
-    fill = ((row[:, 0] > 170) & (row[:, 1] < 90) & (row[:, 2] < 90)) | (spread > 40)
-    grey = (abs(row[:, 0] - row[:, 1]) < 12) & (abs(row[:, 1] - row[:, 2]) < 12) & (row[:, 0] > 150)
-    if (fill | grey).mean() < 0.9:
-        return None
-    return float(fill.mean())
-
-
 # ---- the character's level --------------------------------------------------------------------
 LV_AREA = (320, 760, 430, 805)    # window px (x0, y0, x1, y1) around the level's blue box
 LV_DIR = UI / "level"             # learned pictures of each level number: <level>.png
@@ -761,41 +820,26 @@ class Level:
 
 # ---- one run of the stages ------------------------------------------------------------------
 
-# -- punching (get21's own; the main hunter's swing code is left alone) --
-# Watching it: one swing, then it walked into the snail and took the touch damage. Two reasons:
-#  * c.face() is an arrow tap - done before EVERY swing it walked the character a step in each
-#    time. Now it only turns when it faces the wrong way.
-#  * after a swing knocks the snail back it stepped in for up to 0.3 s aiming 8 px INSIDE reach;
-#    with the slide after letting go and the snail crawling closer it ended up on top of it. Now
-#    it steps in short of reach (STOP_AT), in short taps, and waits for the snail to come.
-WALK_PX_S = 125       # screen px/s walking
 SLIDE_PX = 8          # px it keeps sliding after the arrow is let go
-STOP_AT = 36          # px: where a step in aims to stop (reach is hunt.ATTACK_RANGE, 45)
-TOO_CLOSE = 18        # px: a snail this close is on top of us - back off a little first
 
 
 class Puncher:
-    """Remembers which way the character faces, so turning (an arrow tap = a step) happens only
-    when needed."""
+    """Walking up to a Tutorial Jr. Sentinel with the arrow held, and which way we face (turning
+    is an arrow tap = a step, so only when needed). Everything else is fought by the hunting loop
+    (stage_brain.py)."""
 
     def __init__(self, c):
         self.c = c
         self.facing = None
-        self._step = None             # (time, gap, extra px) of the last step in
+        self.walking = None           # the arrow held down by walk_in
 
     def forget(self):
         """We walked somewhere: the facing is whatever the last move left."""
         self.stop_walk()
         self.facing = None
-        self._step = None
-
-    walking = None                    # the arrow held down by walk_in
-    last_dx = None                    # fight(): the target's last offset from us, screen px
 
     def walk_in(self, dx):
-        """Walk toward a monster dx px away (signed) with the arrow HELD, like a player - not
-        tap, look, tap (it waddled up to snails). fight() lets go and swings once the
-        predicted stop is in reach."""
+        """Walk toward a monster dx px away (signed) with the arrow HELD, like a player."""
         d = "right" if dx > 0 else "left"
         if self.walking != d:
             if self.walking:
@@ -808,69 +852,6 @@ class Puncher:
         if self.walking:
             self.c.up(self.walking)
             self.walking = None
-
-    def step_in(self, dx):
-        """Close a gap of dx screen px (signed) to about STOP_AT, short of the snail.
-        A snail crawling away covers about what one short tap does: it trailed 46-56 px behind
-        one for 10 s (16 steps), never in reach. So a step that gained < 6 px on the last one
-        aims 15 px deeper next time (up to 30), and the tap is at least 0.07 s."""
-        d = "right" if dx > 0 else "left"
-        gap, now, extra = abs(dx), time.time(), 0.0
-        st = self._step
-        if st and now - st[0] < 0.8 and gap > st[1] - 6:
-            extra = min(st[2] + 15.0, 30.0)
-        self._step = (now, gap, extra)
-        hold = (gap - STOP_AT - SLIDE_PX + extra) / WALK_PX_S / 1.2   # tap() adds up to +20%
-        self.c.tap(d, hold=min(0.2, max(0.07 if extra else 0.03, hold)), after=0.1)
-        self.facing = d
-
-    def back_off(self, dx):
-        d = "left" if dx > 0 else "right"
-        self.c.tap(d, hold=0.08, after=0.05)
-        self.facing = d
-
-    def hit(self, dx, reach, wait=True):
-        """One go at a monster dx px away (signed): step in, back off or swing.
-        wait=False: press attack and return at once (the caller keeps watching and asks
-        c.can_swing() for the next one). Returns True if it swung."""
-        if abs(dx) > reach:
-            self.step_in(dx)
-            return False
-        if abs(dx) < TOO_CLOSE and self.facing is not None:
-            self.back_off(dx)
-            return False
-        d = "right" if dx > 0 else "left"
-        if self.facing != d:
-            self.c.face(d)
-            self.facing = d
-        if wait:
-            self.c.attack(times=1)
-        else:
-            self.c.swing()
-        return True
-
-
-FIGHT_MAX = 12        # s on one monster at most
-TRACK_PX = 70         # screen px: a detection this close to where the target was is the target
-HOLD_SLACK = 20       # px beyond reach a monster may drift (hit knock-back) before we let go
-                      # of the attack key and step in again
-SWING_EVERY = 0.6     # s per swing while the key is held (only for counting)
-NOT_CLOSING = 2.0     # s of stepping in without getting closer: it's out of reach, leave it
-GONE_AFTER = 0.9      # s with neither the monster nor its HP bar in sight: dead (or gone).
-                      # (0.5 ended fights on a knock-back blink: "1 swing, dead" with the
-                      # snail still there)
-EMPTY_FOR = 0.2       # s its HP bar must read empty to count as dead
-# Where the run can count kills (run.kills(): the main bot reads the game's "EXP" messages),
-# a death is believed only once one shows. Hunting octopuses, 33 of 69 fights ended "dead" or
-# "bar empty" with the monster alive (a hit flash, a knock-back, another octopus's bar) and the
-# bot walked off to the next one. Without the message: keep swinging, look for it a bit wider.
-CONFIRM_S = 1.0       # s more to wait for the EXP message before believing it died anyway
-GONE_EXP = 0.2        # s gone is enough once the EXP message has shown (it died - don't stand
-                      # there GONE_AFTER s: 1.3 s still after every kill, the user saw "swing
-                      # twice, pause")
-REFIND_PX = 140       # screen px: lost from sight - a monster on our level this close is it
-SWITCH_MARGIN = 15    # screen px a monster in the way must be nearer than ours to switch to it
-SWITCH_HOLD = 0.5     # s a switched-to target is kept before switching again
 
 
 PROFILE_NAME = "Get to 21"   # the app profile these stages take their settings from (if it
@@ -920,8 +901,7 @@ def apply_profile(run):
     rules = dict(s.get("mob_rules") or {})
     run.hp_pot = (hp_key, frac("hp_potion_at", 0.5)) if hp_key else None
     run.mp_pot = (mp_key, frac("mp_potion_at", 0.35)) if mp_key else None
-    run.skill = (skill, rules) if skill else None
-    run.mob_rules = rules
+    run.skill, run.mob_rules = skill or None, rules
     run.use_profile = True
     sig = (run.hp_pot, run.mp_pot, skill, tuple(sorted(rules.items())))
     if sig != getattr(run, "_profile_sig", None):
@@ -937,350 +917,51 @@ def apply_profile(run):
                 + (f"; skipping {', '.join(skp)}" if skp else ""))
 
 
-def drink_pots(run, f, hp=None):
-    """Potions set for this stage (run.hp_pot / run.mp_pot = (key, below this fraction)):
-    drink when a bar is under its mark, at most once per DRINK_GAP s each. True if HP was
-    drunk for."""
-    if getattr(run, "use_profile", False):
-        apply_profile(run)                     # (cheap: settings.json is re-read only on change)
-    c = run.c
-    now = time.time()
-    hp_pot = getattr(run, "hp_pot", None)
-    if hp_pot:
-        hp = hp_fraction(f) if hp is None else hp
-        if hp is not None and hp < hp_pot[1] and now - getattr(run, "_drank", 0) > DRINK_GAP:
-            run.log(f"  [get21] HP {hp:.0%} - drinking ({hp_pot[0]})")
-            c.tap(hp_pot[0])
-            run._drank = now
-            return True
-    mp_pot = getattr(run, "mp_pot", None)
-    if mp_pot:
-        from capture import mp_fraction
-        mp = mp_fraction(f)
-        if mp is not None and mp < mp_pot[1] and now - getattr(run, "_drank_mp", 0) > DRINK_GAP:
-            run.log(f"  [get21] MP {mp:.0%} - drinking ({mp_pot[0]})")
-            c.tap(mp_pot[0])
-            run._drank_mp = now
-    return False
+class Get21Fighter(travel.Fighter):
+    """What the walks to another map or an NPC look out for: dying, and HP running low (drink, or
+    without potions stop and rest). Nothing is fought on the way (the user, 12-24): crossing A
+    Split Road to Mai it fought what came near, was down to 38% HP, rested and set off again, over
+    and over. A touch pushes us back a step and then nothing hurts for a moment: keep walking."""
+    flee = False          # True: not even stopping to rest (run_for_safety)
+    LIGHT_REACH = 70      # screen px: on the way to a rest spot, only monsters this close are fought
 
+    def __init__(self, run):
+        self.stage = run
+        super().__init__(run.log)
 
-def use_rules(run, name, f):
-    """Skill or plain attack on monster `name`, the main bot's way: run.skill = (key, {monster:
-    "skill" | "attack"}) like settings "mob_rules" (others: plain attack). Sets the controller's
-    skill key, MP and attack_mode, so c.hold_swing() picks - its _skill_ok() also checks there's
-    MP and that the key really spends it. No run.skill: the old behaviour (attack key only)."""
-    c = run.c
-    if getattr(run, "use_profile", False):
-        apply_profile(run)
-    sk = getattr(run, "skill", None)
-    if not sk:
-        c.attack_mode = "attack"
-        return
-    from capture import mp_fraction
-    from hunt import mob_key
-    c.keys["skill"] = sk[0]
-    mp = mp_fraction(f)
-    if mp is not None:
-        c.mp = mp
-    # (with the app's settings: unlisted monsters get the skill, as in the main bot)
-    default = getattr(run, "rule_default", None) or ("skill" if getattr(run, "use_profile", False) else "attack")
-    c.attack_mode = None if sk[1].get(mob_key(name), default) == "skill" else "attack"
+    def load(self):
+        self.d = self.stage.det
 
+    def make(self, c, n, e):
+        from stage_brain import StageBrain
+        b = StageBrain(self.stage, n, e, hunting=False)
+        # between tries at a rope: no fight, but HP (it went from 61% to 28% in one go at one)
+        n.grab_check = lambda: self.look_out(c)
+        return b
 
-def fight(run, m, pu, reach, log=None, quit_low=True, on_look=None, walk_ok=None):
-    """Stay on monster m until it dies. Watching it showed one swing then walking off with the
-    snail on 1 hit: during the hit animation the detector sees nothing there, and the old loop
-    took "nothing on our floor" as "go patrol". Now the swing doesn't block: until the next
-    one is ready it keeps looking - for the monster (the detector) and for the HP bar the game
-    draws over it once it's hit. Either one in sight = alive: hold ground and swing again.
-    Both gone for GONE_AFTER s = dead. Returns (swings, "dead" / "bar empty" / "timeout").
-    Also the main bot's fighting (hunt.Hunter.fight_target): on_look(frame, me, tx, near) after
-    each look (its live view), walk_ok(dx, frame) False = don't walk that way (stay mode's floor
-    end, a wall); run.dead_hook(frame) replaces get21's revive. pu.last_dx = the target's last
-    offset from us (screen px) when it returns."""
-    from hunt import SAME_LEVEL, looks_like_loot, mob_height
-    from detect import monster_bars
-    c = run.c
-    tx = m.x
-    top = max(110, mob_height(m.name) + 45)           # the bar floats over its head
-    last_seen = time.time()
-    end = time.time() + FIGHT_MAX
-    swings = 0
-    why = "timeout"
-    held = None                                   # the attack key while it's held down
-    swing_t = 0.0
-    closing = None                                # (time, gap) when stepping in last got closer
-    empty_since = None                            # since when its HP bar has read empty
-    # walking in with the arrow held: let go (and swing) where it will be in reach by the
-    # time the press lands - the walk covers WALK_PX_S x (one look + the key) and the learned
-    # slide, less what the monster crawls away meanwhile (the movement's braking, for fights)
-    loop_dt = 0.08                                # s per look (learned below)
-    t_prev, tx_prev, mob_v = None, None, 0.0      # the monster's own speed, px/s (signed)
-    slide_px = (getattr(c, "slide_s", None) or SLIDE_PX / WALK_PX_S) * WALK_PX_S
-    kills = getattr(run, "kills", None)            # () -> kill count, or None
-    k0 = kills() if kills else None
-    if k0 is None:
-        kills = None                              # (can't count them now: by sight alone)
-    doubt_until = None                            # seemed dead, no EXP yet: believe it after this
-    doubted = 0
-    reach_t = 0.0                                 # when it was last in reach (being hit)
-    switch_t = 0.0                                # when we last switched target
-    target_ok = getattr(run, "target_ok", None)    # (x, my x) -> False: not one to go after
-    switches = 0
-    t_start, t_first = time.time(), None          # (timing for the log)
-
-    def died():
-        return kills is None or kills() != k0
-
-    while time.time() < end and not run.stopped():
+    def look_out(self, c):
         f = c.vision.frame()
-        me = run.player(f)
-        if me is None:
-            time.sleep(0.03)
-            continue
-        now = time.time()
         hp = hp_fraction(f)
         if hp is None or hp < 0.05:
-            if held:
-                c.up(held)
-                held = None
-            hook = getattr(run, "dead_hook", None)
-            hook(f) if hook else check_dead(run, f)
-        drink_pots(run, f, hp)
-        # (with potions: stay in the fight down to POT_QUIT - the old marks were for resting)
-        quit_at = POT_QUIT if getattr(run, "hp_pot", None) else \
-            (STRONG_QUIT if m.name in STRONG_MOBS else REST_FLEE_BELOW)
-        if quit_low and hp is not None and hp < quit_at:
-            why = "HP low"
-            break
-        mobs = [x for x in run.det.monsters(f) if not looks_like_loot(x)
-                and abs(x.y - (me[1] - 12)) < SAME_LEVEL]
-        near = [x for x in mobs if abs(x.x - tx) <= TRACK_PX]
-        if near:
-            tx = min(near, key=lambda x: abs(x.x - tx)).x
-            last_seen = now
-        bars = monster_bars(f, (tx - 70, me[1] - top, tx + 70, me[1] + 10))
-        if bars:
-            b = min(bars, key=lambda b: abs((b[0] + b[1]) / 2 - tx))
-            if b[3] <= 0.0:
-                # (a knock-back or the hit flash reads as an empty bar for a frame: 1-swing
-                # "bar empty" fights left snails alive. Empty for EMPTY_FOR s = dead)
-                empty_since = empty_since or now
-                if now - empty_since >= EMPTY_FOR:
-                    if died():
-                        why = "bar empty"
-                        break
-                    if doubt_until is None:
-                        doubt_until, doubted = now + CONFIRM_S, doubted + 1
-                    elif now >= doubt_until:
-                        why = "bar empty"
-                        break
-            else:
-                empty_since = None
-            last_seen = now
-            if not near:
-                tx = (b[0] + b[1]) / 2
-        gone = now - last_seen
-        if gone > GONE_EXP and kills is not None and not near and not bars and died():
-            why = "dead"                             # gone and the EXP message is in
-            break
-        if gone > GONE_AFTER:
-            if died():
-                why = "dead"
-                break
-            wide = [x for x in mobs if abs(x.x - tx) <= REFIND_PX]
-            if wide:                                 # (knocked further than TRACK_PX, or the
-                tx = min(wide, key=lambda x: abs(x.x - tx)).x     # detector lost it a while)
-                last_seen, near = now, [x for x in wide if x.x == tx]
-                doubted += doubt_until is None
-                doubt_until = doubt_until or now + CONFIRM_S
-            elif doubt_until is None:
-                doubt_until, doubted = now + CONFIRM_S, doubted + 1
-            elif now >= doubt_until:
-                why = "dead"
-                break
-        elif bars or near:
-            if doubt_until is not None and empty_since is None:
-                doubt_until = None                   # it's back in sight, bar not empty: fight on
-        if t_prev is not None:
-            dt = now - t_prev
-            if 0.0 < dt < 0.5:
-                loop_dt += 0.2 * (dt - loop_dt)
-                if near:
-                    mob_v += 0.3 * ((tx - tx_prev) / dt - mob_v)
-        t_prev, tx_prev = now, tx
-        dx = tx - me[0]
-        pu.last_dx = dx
-        if on_look is not None:
-            on_look(f, me, tx, near)
-        d = "right" if dx > 0 else "left"
-        if pu.walking:
-            # where we'll be when the next press lands: closing at our speed less its crawl
-            away = mob_v if dx > 0 else -mob_v           # + = it moves away from us
-            lead = max(0.0, WALK_PX_S - away) * (loop_dt + 0.04) + slide_px
-            in_reach = abs(dx) - lead <= reach - 4
-        else:
-            in_reach = abs(dx) <= reach + (HOLD_SLACK if held else 0)
-        if not in_reach:
-            # out of reach (still walking in, knocked back far, or it crawled off): walk in
-            if held:
-                c.up(held)
-                held = None
-            # ours is out of reach (walking in, or knocked back): go for a nearer monster on
-            # our level instead (the user's call, 12-21: walking past monsters to a far one
-            # soaks up their hits). Only one in reach (it's hitting us) or one in front of us,
-            # between us and ours - never turn round for one not in reach yet: "always the
-            # nearest" flipped between monsters on either side, 35 switches in 3 min and 17 of
-            # 25 fights ended "out of reach". And a new target is kept SWITCH_HOLD s at least.
-            if now - switch_t >= SWITCH_HOLD:
-                d_t = abs(dx)
-                for o in sorted((o for o in mobs if abs(o.x - tx) > TRACK_PX),
-                                key=lambda o: abs(o.x - me[0])):
-                    d_o = abs(o.x - me[0])
-                    sw = ("in reach" if d_o <= reach + 10 else
-                          "in the way" if (o.x - me[0]) * dx > 0 and d_o + SWITCH_MARGIN < d_t
-                          and (target_ok is None or target_ok(o.x, me[0]))   # (not another
-                          else None)                                         # chosen floor)
-                    if sw:
-                        if log:
-                            log(f"  [get21] switching to a {o.name.replace('_', ' ')} {sw} "
-                                f"({d_o:.0f} px, was after one {d_t:.0f} px away)")
-                        m, tx, dx = o, o.x, o.x - me[0]
-                        last_seen, closing, empty_since, doubt_until = now, None, None, None
-                        k0 = kills() if kills else None
-                        switches += 1
-                        switch_t = now
-                        break
-            if closing is None or abs(dx) < closing[1] - 6:
-                closing = (now, abs(dx))
-            elif now - closing[0] > NOT_CLOSING:
-                why = "out of reach"                 # walking in got no closer: another floor
-                break
-            if walk_ok is not None and not walk_ok(dx, f):
-                why = "out of reach"                 # not walking that way (floor end, wall)
-                break
-            pu.walk_in(dx)
-            time.sleep(0.01)
-            continue
-        reach_t = now
-        pu.stop_walk()                               # (the swing stops the walk on the spot)
-        if held and pu.facing != d:
-            c.up(held)                               # it got behind us: turn round
-            held = None
-        if not held:
-            if pu.facing != d:
-                c.face(d)
-                pu.facing = d
-            # hold the attack key like a player standing next to it: the game swings again
-            # by itself as each swing ends - no tap, look, step, tap stutter
-            use_rules(run, m.name, f)
-            held = c.hold_swing()
-            if t_first is None:
-                t_first = now
-            pu._step = None                         # (in reach: the next chase starts fresh)
-            swings += 1
-            swing_t = now
-        elif now - swing_t > SWING_EVERY:
-            swings += 1                              # (counting the repeats)
-            swing_t = now
-        time.sleep(0.03)
-    if held:
-        c.up(held)
-    pu.stop_walk()
-    c.release_all()
-    if log:
-        note = ""
-        if kills is not None and why in ("dead", "bar empty"):
-            note = " (EXP message seen)" if died() else " (no EXP message - gave up waiting)"
-        if doubted:
-            note += f" - looked dead {doubted}x before"
-        if switches:
-            note += f" - switched target {switches}x"
-        tm = f" [{time.time() - t_start:.1f}s" + \
-            (f", first swing at {t_first - t_start:.1f}s" if t_first else "") + \
-            (f", {run.gap_before:.1f}s after the last fight]"
-             if getattr(run, "gap_before", None) is not None else "]")
-        log(f"  [get21] {m.name.replace('_', ' ')}: {swings} swing(s), {why}{note}{tm}")
-    return swings, why
-
-
-class Get21Fighter(travel.Fighter):
-    """travel.Fighter (clears monsters in the way while travelling) punching like the hunt does.
-    light=True (set while walking between maps): only monsters within a step get hit, the rest
-    are walked past - clearing everything within 160 px it fought 60 monsters crossing A Split
-    Road and died there; a touch while walking costs far less than trading hits."""
-    light = False
-    LIGHT_REACH = 70      # screen px: while travelling, only monsters this close are fought
+            check_dead(self.stage, f)
+        if self.flee or hp is None:
+            return
+        self.brain.settings()
+        if self.brain.potion_key or self.brain.mp_potion_key:
+            self.brain.drink(hp, mp_fraction(f))
+        if not self.brain.potion_key and hp < TRAVEL_REST_AT:
+            again = hp_fraction(c.vision.frame())        # (one bad read isn't low HP)
+            if again is not None and again < TRAVEL_REST_AT:
+                c.release_all()
+                raise LowHP(again)
 
     def ahead(self, c, direction):
-        if not self.light:
-            return super().ahead(c, direction)
-        keep, self.REACH = self.REACH, self.LIGHT_REACH
-        try:
-            return super().ahead(c, direction)
-        finally:
-            self.REACH = keep
+        self.look_out(c)
+        return False                           # keep walking, whatever is there
 
     def clear(self, c):
-        if self.d is None:
-            return 0
-        if time.time() - self.clean_at < 0.6:
-            return 0
-        from hunt import SAME_LEVEL, looks_like_loot
-        f0 = c.vision.frame()
-        hp = hp_fraction(f0)
-        if hp is None or hp < 0.05:
-            check_dead(self._run, f0)
-        if getattr(self._run, "hp_pot", None):
-            # potions set for this stage: drink on the way instead of stopping to rest
-            drink_pots(self._run, f0, hp)
-            if hp is not None and hp < POT_QUIT:
-                return 0                              # (too low to trade hits: walk on)
-        elif hp is not None and hp < TRAVEL_REST_AT and not getattr(self._run, "resting", False):
-            c.release_all()
-            raise LowHP(hp)
-        pu = Puncher(c)
-        end = time.time() + self.BUDGET
-        swings = 0
-        # On the way to rest with low HP it used to step after a snail, then fight() saw "HP
-        # low" and quit without a swing, then it stepped after it again - following a snail
-        # round without hitting it (31 times in a row). Then it fought one within a swing to
-        # the end - and a red snail killed it at 32% on A Split Road. Low: don't fight at all,
-        # walk on past (a touch costs less than trading hits); rest() deals with what follows.
-        # And a chase that gets no closer in 1 s is given up.
-        # (and on the way to the rest spot: nothing at all. With HP right at 35% the travel
-        # fighter read 36% and went for a shroom, the fight read 34% and quit - over and over,
-        # taking hits, until it died on A Split Road. A gap between the two lines now)
-        low = hp is not None and hp < (POT_QUIT if getattr(self._run, "hp_pot", None) else rest_at())
-        if low or getattr(self._run, "resting", False):
-            return 0
-        closing = None
-        try:
-            while time.time() < end:
-                frame = c.vision.frame()
-                if not self._char:
-                    self.d.use_character(frame, log=lambda *a: None)
-                    self._char = True
-                p = self.d.player(frame)
-                if p is None:
-                    return swings
-                reach = self.LIGHT_REACH if self.light else self.REACH
-                near = [m for m in self.d.monsters(frame) if not looks_like_loot(m)
-                        and abs(m.x - p[0]) <= reach and abs(m.y - (p[1] - 12)) < SAME_LEVEL]
-                if not near:
-                    return swings
-                m = min(near, key=lambda m: abs(m.x - p[0]))
-                if swings == 0:
-                    self.log(f"  clearing a {m.name.replace('_', ' ')} out of the way")
-                gap = abs(m.x - p[0])
-                if gap > self.attack_range and low:
-                    return swings
-                closing = None
-                swings += fight(self._run, m, pu, self.attack_range, log=self.log,
-                                quit_low=not low)[0]
-        finally:
-            c.release_all()
-        return swings
+        self.look_out(c)
+        return 0
 
 
 # -- dying --
@@ -1290,6 +971,10 @@ PROGRESS_FILE = ROOT / "logs" / "get21_progress.json"   # the last stage reached
 
 class Died(Exception):
     """The character died and was revived in town: start over from reading the map."""
+
+
+class MapChanged(Died):
+    """We're on another map all of a sudden (a stray portal): the same - read the map again."""
 
 
 class LowHP(Exception):
@@ -1482,8 +1167,11 @@ class Run:
 
     def __init__(self, c, log, stop_event):
         self.c, self.log, self.stop = c, log, stop_event
-        self._det = None
+        self._det = self._fighter = None
         self.shots = 0
+        # what a stage may use (apply_profile fills these from the app's settings)
+        self.use_profile, self.hp_pot, self.mp_pot, self.skill, self.mob_rules = False, None, None, None, {}
+        self.level = None                 # (set while training: Level reads it off the status bar)
 
     def stopped(self):
         return self.stop is not None and self.stop.is_set()
@@ -1505,31 +1193,19 @@ class Run:
             from hunt import pick_weights
             self._det = YoloDetector(weights=str(pick_weights(ROOT / "runs" / "detect" / "runs", None)))
             self._det.use_character(self.c.vision.frame(), log=lambda *a: None)
-            orig = self._det.monsters
-
-            def monsters(frame, *a, **k):
-                # monsters set to Skip in the app's Monsters tab aren't seen (stages that use
-                # the profile's settings only: run.mob_rules is set by apply_profile)
-                out = orig(frame, *a, **k)
-                rules = getattr(self, "mob_rules", None) if getattr(self, "use_profile", False) else None
-                if not rules:
-                    return out
-                from hunt import mob_key
-                return [m for m in out if rules.get(mob_key(m.name)) != "skip"]
-            self._det.monsters = monsters
         return self._det
 
     @property
     def fighter(self):
-        """travel.py's Fighter (clears monsters in the way), with a Beginner's reach - the
-        profile's attack range is for the main character's weapon. Shared with travel()."""
-        if getattr(self, "_fighter", None) is None:
-            from hunt import ATTACK_RANGE
-            f = Get21Fighter(self.log)
-            f._run = self
-            f.attack_range = ATTACK_RANGE
-            self._fighter = travel._fighter = f
+        """Clears monsters in the way. Shared with travel()."""
+        if self._fighter is None:
+            self._fighter = travel._fighter = Get21Fighter(self)
         return self._fighter
+
+    def quest_line(self):
+        """The Quest Helper's counts, for the log."""
+        q = [f"{h}/{w} {t}" for h, w, t in read_helper(self)["counts"]]
+        return f", quest {', '.join(q)}" if q else ""
 
     def player(self, frame=None):
         """The character on screen (x, y) or None."""
@@ -1548,9 +1224,11 @@ class Run:
 
     def goto(self, n, e, wx, wy, tol=1.5, timeout=180, why="", fight=False):
         """Walk (and climb/jump, with the explorer's planner) to world point (wx, wy): the floor
-        under it, then along to x. fight: hit monsters in the way (stopping for one seen ahead
-        while walking). True when there."""
+        under it, then along to x. fight: a map with monsters - look out for low HP on the way
+        (Get21Fighter; it walks past them). True when there."""
         fighter = self.fighter if fight else None
+        if fighter is not None:
+            fighter.on_map(self.c, n, e)
 
         def walk_tick(pos, direction):
             if self.stopped():
@@ -1567,6 +1245,7 @@ class Run:
             self.log(f"  [get21] no floor under {why or (wx, wy)}")
             return False
         end = time.time() + timeout
+        n.off_rope_top()                               # (stopped mid-climb the last time)
         while time.time() < end and not self.stopped():
             e.observe()
             p, cur = e.here()
@@ -1579,14 +1258,17 @@ class Run:
                 self.log(f"    on {cur.id} (the floor {why or 'it'} is on): walking from x={p[0]:.1f} to {px:.1f}")
                 self.c.move_to(px, tol=tol * 0.7, timeout=6 + abs(px - p[0]) * 0.3,
                                on_tick=walk_tick if fighter is not None else None)
+                now = n.pos()
+                if now is not None and abs(now[0] - p[0]) < 0.5:
+                    n.off_rope_top()                   # (the arrow did nothing: still on the ladder?)
                 continue
             if cur is None:
                 if not n.get_off_climbable():
                     e.settle(timeout=1.0)
                 continue
             e.target = target
+            e.walk_tick = walk_tick                    # (without one it walks in 5 px steps)
             if fighter is not None:
-                e.walk_tick = walk_tick
                 fighter.clear(self.c)
             if not e.go(cur, target):
                 e.failed.pop(target.id, None)
@@ -1638,8 +1320,8 @@ class Run:
         return said
 
     def talk_to(self, mid, name, accept=True, fight=False):
-        """Walk to NPC `name` on map `mid` (game data spot) and talk to it (fight: hitting
-        monsters in the way)."""
+        """Walk to NPC `name` on map `mid` (game data spot) and talk to it (fight: a map with
+        monsters - see goto)."""
         p = npc(mid, name)
         if p is None:
             self.log(f"  [get21] no NPC called {name} on this map in the game data")
@@ -1647,12 +1329,15 @@ class Run:
         n, e = self.nav()
         sx, sy = NPC_STAND.get((f"{int(mid):09d}", name.lower()), (p["x"], p["y"]))
         self.log(f"[get21] walking to {name} (x={sx}, y={sy})")
-        if not self.goto(n, e, sx, sy, tol=2.0, why=name, fight=fight):
-            self.log(f"[get21] couldn't reach {name}")
-            return "none"
-        time.sleep(0.3)
-        r = self.talk(accept=accept)
-        self.log(f"[get21] talked to {name}: {r}")
+        for _ in range(3):
+            if not self.goto(n, e, sx, sy, tol=2.0, why=name, fight=fight):
+                self.log(f"[get21] couldn't reach {name}")
+                return "none"
+            time.sleep(0.3)
+            r = self.talk(accept=accept)
+            self.log(f"[get21] talked to {name}: {r}")
+            if r != "none" or not fight or self.stopped():
+                break                          # (else a monster may have bumped us away: once more)
         return r
 
 
@@ -1664,12 +1349,102 @@ LEVEL_TOL = 45      # screen px: a monster's sprite bottom this close to the pla
 
 def todd_counts(run):
     """(kills, shellpieces) from the Quest Helper, or None when the quest isn't listed."""
-    q = quest_helper(run.c.vision.frame())
+    q = read_helper(run)
     if not any("how-to-hunt" in t.lower().replace(" ", "") for t in q["lines"]):
         return None
     kills = next((h for h, _, w in q["counts"] if "tutorial" in w.lower()), 0)
     shells = next((h for h, _, w in q["counts"] if "shell" in w.lower()), 0)
     return kills, shells
+
+
+SWING_S = 0.70       # s a swing of the starter sword takes (game data: 0.8 s x 14/16 at speed 4)
+SWORD_REACH = 56     # screen px between centres every swing of a starter weapon hits a Jr. Sentinel
+                     # from (closer, we stand in front of it and can't see it)
+TWO_SWINGS = 1.5 * SWING_S   # s to hold the attack key for two: the 2nd starts at 0.7, a 3rd would at 1.4
+
+
+def punch_sentinel(run, pu, finder, h, tries=5):
+    """Walk up to the Jr. Sentinel at h, hit it twice, make sure it's gone (else hit it twice
+    more), then walk onto its spot and pick up the Shellpiece. True when it's gone.
+
+    The attack key is HELD (and sent again and again) for the two swings, so the second starts
+    as soon as the first ends. It used to be tapped twice 0.5-0.7 s apart: a swing takes 0.70 s, so the second
+    tap mostly came mid-swing and was ignored - one hit, and off it went."""
+    c = run.c
+    hx, hy = h[0], h[1]
+
+    def look(f=None, reach=90):
+        """The Sentinel nearest to where ours was last seen, or None."""
+        got = finder.find(c.vision.frame() if f is None else f,
+                          near=(hx - reach, hy - 95, hx + reach, hy + 30))
+        return min(got, key=lambda t: abs(t[0] - hx)) if got else None
+
+    for _ in range(tries):
+        lost, end = 0, time.time() + 12.0
+        while time.time() < end and not run.stopped():          # walk up to it, arrow held
+            f = c.vision.frame()
+            me, t = run.player(f), look(f)
+            if me is None or abs(me[1] - hy) > LEVEL_TOL:       # (can't see us / we left the floor)
+                lost += 1
+                pu.stop_walk()
+                if lost >= 5:
+                    return False
+                time.sleep(0.05)
+                continue
+            if t is not None:                                   # (hidden behind us or someone else:
+                hx, hy = t[0], t[1]                             # it stands still - go by where it was)
+            dx = hx - me[0]
+            if abs(dx) <= SWORD_REACH - (SLIDE_PX if pu.walking else 0):
+                break
+            pu.walk_in(dx)
+            time.sleep(0.01)
+        else:
+            pu.stop_walk()
+            return False
+        pu.stop_walk()
+        d = "right" if dx > 0 else "left"
+        if pu.facing != d:
+            c.face(d)
+            pu.facing = d
+        key, until = c.hold_swing(), time.time() + TWO_SWINGS
+        try:
+            while time.time() < until and not run.stopped():
+                t = look() if until - time.time() > 0.2 else None
+                if t is not None:
+                    hx, hy = t[0], t[1]                         # (the first hit knocks it back a bit)
+                c.keep_swinging(key)
+                time.sleep(0.02)
+        finally:
+            c.up(key)
+            c.swing_ready = time.time()
+        time.sleep(0.3)                                         # (the second hit lands)
+        gone = 0
+        while gone < 3 and not run.stopped():                   # still there? then twice more
+            t = look()
+            if t is not None:
+                break
+            gone += 1
+            time.sleep(0.08)
+        if gone >= 3:
+            break
+        hx, hy = t[0], t[1]
+    else:
+        return False
+    end = time.time() + 2.5
+    while time.time() < end and not run.stopped():              # its Shellpiece lies where it stood
+        me = run.player(c.vision.frame())
+        if me is None:
+            time.sleep(0.05)
+            continue
+        if abs(hx - me[0]) <= 10:
+            break
+        pu.walk_in(hx - me[0])
+        time.sleep(0.02)
+    pu.stop_walk()
+    for _ in range(3):
+        c.pickup()
+        time.sleep(0.12)
+    return True
 
 
 def hunt_sentinels(run, mid, want=3, timeout=600):
@@ -1683,88 +1458,58 @@ def hunt_sentinels(run, mid, want=3, timeout=600):
     spawns.sort(key=lambda s: (s["y"] < 0, s["x"]))      # the low ones first (nearest the start)
     next_spawn = 0
     end = time.time() + timeout
-    last_check = 0.0
-    swings = 0
+    last_check, shown, fails = 0.0, None, 0
     pu = Puncher(c)
-    while time.time() < end and not run.stopped():
-        if time.time() - last_check > 4.0:
-            pu.stop_walk()
-            got = todd_counts(run)
-            last_check = time.time()
-            if got:
-                log(f"  [get21] quest: {got[0]}/{want} Jr. Sentinels, {got[1]}/{want} Shellpieces")
-                if got[0] >= want and got[1] >= want:
-                    return True
-        f = c.vision.frame()
-        me = run.player(f)
-        if me is None:
-            time.sleep(0.2)
-            continue
-        hits = finder.find(f)
-        same = [h for h in hits if abs(h[1] - me[1]) <= LEVEL_TOL]
-        if same:
-            # A Jr. Sentinel stands still and dies in 2 punches: walk up (arrow held), punch
-            # twice, walk onto its spot and pick up the Shellpiece. (It used to tap its way in,
-            # tap an arrow before every punch - a step each - punch once, lose sight of it in
-            # the hit animation and wander off, and only loot once the floor was empty.)
-            h = min(same, key=lambda h: abs(h[0] - me[0]))
-            dx = h[0] - me[0]
-            d = "right" if dx > 0 else "left"
-            if abs(dx) > REACH - (SLIDE_PX + 6 if pu.walking else 0):
-                pu.walk_in(dx)
-                time.sleep(0.02)
+    mode, c.attack_mode = c.attack_mode, "attack"        # (a Beginner has no skill)
+    try:
+        while time.time() < end and not run.stopped():
+            f = c.vision.frame()
+            me = run.player(f)
+            hits = finder.find(f) if me is not None else []
+            same = [h for h in hits if abs(h[1] - me[1]) <= LEVEL_TOL]
+            if same and fails < 3 and time.time() - last_check < 20.0:
+                if punch_sentinel(run, pu, finder, min(same, key=lambda h: abs(h[0] - me[0]))):
+                    log("  [get21] Jr. Sentinel down")
+                    last_check, fails = 0.0, 0           # (look at the count now, not mid-fight)
+                else:
+                    fails += 1                           # (can't get at it: 3 times, then elsewhere)
                 continue
-            pu.stop_walk()
-            if pu.facing != d:
-                c.face(d)
-                pu.facing = d
-            c.attack(times=2, gap=0.55)
-            swings += 2
-            time.sleep(0.35)                     # (it falls over, the drop lands)
-            hx = h[0]
-            t_loot = time.time() + 2.5
-            while time.time() < t_loot and not run.stopped():
-                f = c.vision.frame()
-                me = run.player(f)
-                if me is None:
-                    time.sleep(0.05)
-                    continue
-                if any(abs(x[0] - hx) < 25 and abs(x[1] - me[1]) <= LEVEL_TOL for x in finder.find(f)):
-                    break                        # still standing: punch it again (loop above)
-                gap = hx - me[0]
-                if abs(gap) > 10:
-                    pu.walk_in(gap)
-                    time.sleep(0.02)
-                    continue
+            if time.time() - last_check > 4.0:
                 pu.stop_walk()
-                for _ in range(3):
-                    c.pickup()
-                    time.sleep(0.12)
-                break
-            pu.stop_walk()
-            continue
-        # nothing on our floor: walk over the floor's drops, then go where they spawn
-        pu.stop_walk()
-        c.tap(c.keys["pickup"])
-        if hits:
-            h = min(hits, key=lambda h: abs(h[0] - me[0]) + abs(h[1] - me[1]))
-            pm = n.pos()
-            if pm:
-                wx = tf.world_x(pm[0] + (h[0] - me[0]) / tf.k)
-                wy = None
-                # the floor under the monster: world y from the minimap dot's y
-                wy_here = (pm[1] - tf.oy) * tf.k - tf.cy
-                wy = wy_here + (h[1] - me[1])
-                log(f"  [get21] a Jr. Sentinel on another floor (screen {h[0]},{h[1]}) - going there")
-                run.goto(n, e, wx, wy, tol=3.0, timeout=40)
-                pu.forget()                  # (facing: whatever the walk left)
+                got = todd_counts(run)
+                last_check = time.time()
+                if got:
+                    if got != shown:
+                        log(f"  [get21] quest: {got[0]}/{want} Jr. Sentinels, {got[1]}/{want} Shellpieces")
+                        shown = got
+                    if got[0] >= want and got[1] >= want:
+                        return True
                 continue
-        s = spawns[next_spawn % len(spawns)]
-        next_spawn += 1
-        log(f"  [get21] none in sight - to the spawn at x={s['x']}, y={s['y']}")
-        run.goto(n, e, s["x"], s["y"], tol=3.0, timeout=60)
-        pu.forget()
-    pu.stop_walk()
+            if me is None:
+                time.sleep(0.2)
+                continue
+            # nothing on our floor: walk over the floor's drops, then go where they spawn
+            pu.stop_walk()
+            c.tap(c.keys["pickup"])
+            if hits and fails < 3:
+                h = min(hits, key=lambda h: abs(h[0] - me[0]) + abs(h[1] - me[1]))
+                pm = n.pos()
+                if pm:
+                    wx = tf.world_x(pm[0] + (h[0] - me[0]) / tf.k)
+                    # the floor under the monster: world y from the minimap dot's y
+                    wy = (pm[1] - tf.oy) * tf.k - tf.cy + (h[1] - me[1])
+                    log(f"  [get21] a Jr. Sentinel on another floor (screen {h[0]},{h[1]}) - going there")
+                    run.goto(n, e, wx, wy, tol=3.0, timeout=40)
+                    pu.forget()                          # (facing: whatever the walk left)
+                    continue
+            s = spawns[next_spawn % len(spawns)]
+            next_spawn, fails = next_spawn + 1, 0
+            log(f"  [get21] none in sight - to the spawn at x={s['x']}, y={s['y']}")
+            run.goto(n, e, s["x"], s["y"], tol=3.0, timeout=60)
+            pu.forget()
+    finally:
+        pu.stop_walk()
+        c.attack_mode = mode
     return False
 
 
@@ -1797,15 +1542,27 @@ def todd_quest(run, mid):
 
 
 # ---- hunting monsters the detector knows ---------------------------------------------------
-LOW_HP = 0.3        # (kept for reference: the hunt now rests instead of stopping)
 REST_HERE_BELOW = 0.2    # with less HP than this and nothing near, rest where we stand
-REST_FLEE_BELOW = 0.35   # resting with less HP than this: back away from a monster, don't fight
+QUIT_AT = 0.35      # no potions: mid-fight, finish the monster first unless HP is below this
 REST_AT = 0.45      # no potion key: below this much HP, go and rest on a floor nothing spawns on
 # monsters that hit a low Beginner hard: one Orange Mushroom fight took a level-8 character
 # from ~90% to 16% and it died resting. Maps with them: rest sooner, quit their fights sooner
 STRONG_MOBS = {"orange_mushroom"}
+STRONG_UNTIL = {"red_snail": 5}     # ... and one that's only too much below this level: 7+ hits to
+                                    # kill at level 3, ~11% HP a touch - it cost over half the HP
+                                    # and then the character (12-24). Only while one is on our floor
 STRONG_REST_AT = 0.65
-STRONG_QUIT = 0.45
+STRONG_QUIT = 0.55         # (0.45 left one touch to spare on the way to the ledge: they take 20% each)
+
+
+def strong_now(name, level):
+    return level is not None and level < STRONG_UNTIL.get(name, 0)
+
+
+def quit_at():
+    """HP below which a fight is dropped for a rest (between this and rest_at(): finish it first)."""
+    import detect
+    return STRONG_QUIT if (detect.ALLOWED or set()) & STRONG_MOBS else QUIT_AT
 
 
 def rest_at():
@@ -1813,430 +1570,32 @@ def rest_at():
     import detect
     return STRONG_REST_AT if (detect.ALLOWED or set()) & STRONG_MOBS else REST_AT
 REST_TO = 0.9       # ... until HP is back to this
-REST_MAX = 240      # s: give up resting after this (HP doesn't regenerate on some maps?)
+REST_MAX = 240      # s: give up healing in town after this
 DRINK_AT = 0.5      # with a potion key (--potion=KEY): drink below this much HP
-DRINK_GAP = 1.5     # s between drinks (the bar takes a moment to fill)
-POT_QUIT = 0.2      # with HP potions set: leave a fight only below this (drinking meanwhile)
+POT_QUIT = 0.2      # travelling with HP potions set: below this, walk past monsters
+CHAIR_STAGE = 9     # Pio's crates: from here on the character has a chair
 
 
-def home_floor(n, e, here=None):
-    """(set of platform ids, x0, x1): the place to hunt - the walkable floor we're on (platform
-    id `here`) if monsters spawn on it, else the one with the most spawns (game data)."""
-    import mapgraph
-    g, tf = e.graph, n.wz_tf
-    per = {}
-    for s in n.wz["spawns"]:
-        q = g.at(tf.x(s["x"]), tf.y(s["y"]) - mapgraph.DOT_ABOVE_SURFACE)
-        if q is not None:
-            per[q.id] = per.get(q.id, 0) + 1
-    best, seen = None, set()
-    for pid in sorted(per, key=per.get, reverse=True):
-        if pid in seen:
-            continue
-        grp = g.floor_group(g.by_id[pid], spawn_on=per)
-        seen |= grp
-        score = sum(per.get(i, 0) for i in grp)
-        if here in grp and score >= 3:
-            best = (1e9, grp)                     # standing on a busy floor: hunt this one
-        if best is None or score > best[0]:
-            best = (score, grp)
-    if best is None:
-        return None
-    grp = set(best[1])
-    # floors side by side with spawns, joined by a small drop / jump, count as one place to
-    # hunt (Snail Hunting Ground II's bottom is two floors, 7 spawns each, the right one 45 px
-    # lower)
-    grown = True
-    while grown:
-        grown = False
-        for q in g.platforms:
-            if q.id in grp:
-                continue
-            for i in list(grp):
-                r = g.by_id[i]
-                if abs(q.x0 - r.x1) <= 0.6 and abs(q.level_at(q.x0) - r.level_at(r.x1)) <= STEP or \
-                        abs(r.x0 - q.x1) <= 0.6 and abs(r.level_at(r.x0) - q.level_at(q.x1)) <= STEP:
-                    if per.get(q.id):
-                        grp.add(q.id)
-                        grown = True
-                        break
-    return grp, min(g.by_id[i].x0 for i in grp), max(g.by_id[i].x1 for i in grp)
-
-
-CHASE_BAN = 120     # s a floor is left out of the rotation after a trip there failed
-STEP = 3.5          # minimap px: the biggest step between side-by-side floors hunted as one.
-                    # (12 joined Snail Hunting Ground II's bottom halves - an 11.3 px drop one
-                    # way - but the planner never found the jump back up: it looped climbing
-                    # round. Each half is hunted on its own now.)
-
-
-def hunt_mobs(run, until, timeout=3600, check_every=5.0, mobs_only=None, on_round=None):
-    """Hunt with the monster detector until until() is True (looked at every check_every s).
-    Monsters on our floor: punch them from the edge of reach. None: on through the spawn
-    floors in rounds, each swept end to end once a round (nearest unvisited next). Low HP:
-    rest (rest()).
-    mobs_only: only the floors where these monsters spawn (game-data names, e.g. {"Orange
-    Mushroom"}) are visited - anything met on the way is still fought. on_round(): called
-    each time every floor has been visited (e.g. change channel for fresh spawns).
-    Returns True when until() said so; False on timeout or Stop."""
-    from hunt import SAME_LEVEL, ATTACK_RANGE, looks_like_loot
-    c, log = run.c, run.log
+def hunt_mobs(run, until, timeout=3600, mobs_only=None, on_round=None):
+    """Hunt the map we're on with the hunting loop, in rounds over the floors monsters spawn on,
+    until until() is True (see StageBrain.hunt). Low HP: rests. Dies: raises Died."""
+    from stage_brain import StageBrain
     n, e = run.nav()
-    tf = n.wz_tf
     e.observe()
-    _, here = e.here()
-    home = home_floor(n, e, here.id if here is not None else None)
-    if home is None:
-        log("[get21] no monster spawns on this map in the game data - nothing to hunt")
-        return False
-    ids, hx0, hx1 = home
-    log(f"[get21] hunting on floor(s) {sorted(ids)} (x {hx0:.0f}-{hx1:.0f})")
-    lo, hi = hx0 + 4.0, hx1 - 4.0                 # patrol turning points (minimap px)
-    heading = "right"
-    banned = {}                                   # floor id -> time a chase there is allowed again
-    import mapgraph
-    spawn_floors = set()
-    for sp in n.wz["spawns"]:
-        if mobs_only and sp.get("name") not in mobs_only:
-            continue
-        q = e.graph.at(tf.x(sp["x"]), tf.y(sp["y"]) - mapgraph.DOT_ABOVE_SURFACE)
-        if q is not None:
-            spawn_floors.add(q.id)
-    if mobs_only:
-        log(f"[get21] only the floors {sorted(mobs_only)} spawn on: {sorted(spawn_floors)}")
-        if not spawn_floors:
-            return False
-    fighter = run.fighter
-    pu = Puncher(c)
-    visited = set()                               # spawn floors swept this round
-    sweep_tries = {}                              # floor id -> sweeps started since it was last swept
-    unseen = None                                 # since when the character is out of sight
-    end = time.time() + timeout
-    last_check = 0.0
-    swings = 0
-    seen_doing = {}
-    said_at = [time.time()]
-
-    def trace(what):
-        # what the loop spends its time on, every 10 s (it once stood still for minutes
-        # with snails both sides and nothing in the log said why)
-        seen_doing[what] = seen_doing.get(what, 0) + 1
-        if time.time() - said_at[0] > 10:
-            log("  [get21] last 10 s: " + ", ".join(f"{k} x{v}" for k, v in
-                                                  sorted(seen_doing.items(), key=lambda kv: -kv[1])[:4]))
-            seen_doing.clear()
-            said_at[0] = time.time()
-
-    while time.time() < end and not run.stopped():
-        if time.time() - last_check > check_every:
-            last_check = time.time()
-            if until():
-                c.release_all()
-                return True
-            if time.time() - getattr(run, "_said", 0) > 60:
-                run._said = time.time()
-                q = [f"{h}/{w} {t}" for h, w, t in quest_helper(c.vision.frame())["counts"]]
-                hp_now = hp_fraction(c.vision.frame())
-                log(f"  [get21] hunting: {swings} swings so far, HP "
-                    f"{'?' if hp_now is None else f'{hp_now:.0%}'}" + (f", quest {', '.join(q)}" if q else ""))
-        f = c.vision.frame()
-        hp = hp_fraction(f)
-        if hp is None or hp < 0.05:
-            check_dead(run, f)
-        pot = c.keys.get("potion") or (getattr(run, "hp_pot", None) or ("",))[0]
-        if getattr(run, "hp_pot", None) or getattr(run, "mp_pot", None):
-            drink_pots(run, f, hp)
-        elif hp is not None and pot and hp < DRINK_AT and time.time() - getattr(run, "_drank", 0) > DRINK_GAP:
-            log(f"  [get21] HP {hp:.0%} - drinking ({pot})")
-            c.tap(pot)
-            run._drank = time.time()
-        elif hp is not None and not pot and hp < rest_at():
-            c.release_all()
-            rest(run, n, e, hp)
-            continue
-        e.observe()
-        pm, cur = e.here()
-        if cur is None:
-            trace("off any floor")
-            if not n.get_off_climbable():
-                e.settle(timeout=1.0)
-            continue
-        me = run.player(f)
-        if me is None:
-            trace("can't see the character")
-            # it's found by its name tag; on Snail Hunting Ground II's little bridge the railing
-            # hides the tag and it stood there unseen for minutes. Step along the floor (away
-            # from the nearer end) to get it back in view; re-learn the tag if it keeps happening.
-            unseen = unseen or time.time()
-            if time.time() - unseen > UNSEEN_STEP:
-                d = "left" if pm[0] - cur.x0 > cur.x1 - pm[0] else "right"
-                c.tap(d, hold=0.4, after=0.1)
-                pu.forget()
-                if time.time() - unseen > UNSEEN_RELEARN:
-                    run.det.use_character(c.vision.frame(), log=lambda *a: None)
-                    unseen = time.time()
-            else:
-                time.sleep(0.15)
-            continue
-        unseen = None
-        seen = [m for m in run.det.monsters(f) if not looks_like_loot(m)]
-        mobs = [m for m in seen if abs(m.y - (me[1] - 12)) < SAME_LEVEL
-                and cur.x0 - 2 <= pm[0] + (m.x - me[0]) / tf.k <= cur.x1 + 2]
-        if seen and not mobs:
-            x = min(seen, key=lambda x: abs(x.x - me[0]))
-            trace(f"a {x.name} in sight but not on our floor (dx {x.x - me[0]:+.0f}, "
-                  f"dy {x.y - (me[1] - 12):+.0f}, floor x {pm[0] + (x.x - me[0]) / tf.k:.0f} "
-                  f"vs {cur.x0:.0f}-{cur.x1:.0f})")
-        if mobs:
-            m = min(mobs, key=lambda m: abs(m.x - me[0]))
-            dx = m.x - me[0]
-            trace(f"fighting (a {m.name} {dx:+.0f} px away)")
-            n_sw, _ = fight(run, m, pu, ATTACK_RANGE, log)
-            swings += n_sw
-            # (no loot here: a fight that ended on a knock-back blink left the snail alive,
-            # and the loot key in between cost a swing. Loot waits until nothing's on our floor)
-            continue
-        c.tap(c.keys["pickup"])                  # whatever dropped where we stand
-        pu.forget()                               # whatever comes next walks somewhere
-        # Nothing on our floor: rounds through every floor monsters spawn on. Each is swept
-        # end to end once a round, going next to the nearest one not yet visited this round;
-        # when all are done a new round starts. (It used to chase monsters seen on other
-        # floors and, with everything "swept lately", patrol the home floor - walking floors
-        # it had just emptied over and over. Alone on a map the game refills spawn points
-        # map-wide, so visiting them all in turn is what finds the new ones.)
-        g = e.graph
-        if cur.id in spawn_floors and cur.id not in visited:
-            trace(f"sweeping floor {cur.id}")
-            end_x = cur.x1 - 2 if (cur.x1 - pm[0]) >= (pm[0] - cur.x0) else cur.x0 + 2
-            c.move_to(end_x, tol=1.5, timeout=4 + abs(end_x - pm[0]) * 0.3,
-                      on_tick=lambda pos, direction: run.stopped() or fighter.ahead(c, direction))
-            c.release_all()
-            after = n.pos()
-            # (it only counted as swept on reaching the end: stopped short by a step or a
-            # monster it swept the same floor over and over - 6 times in 10 s)
-            sweep_tries[cur.id] = sweep_tries.get(cur.id, 0) + 1
-            if after is None or abs(after[0] - end_x) <= 2.5 or abs(after[0] - pm[0]) < 0.5 \
-                    or sweep_tries[cur.id] >= 2:
-                visited.add(cur.id)
-                sweep_tries[cur.id] = 0
-            continue
-        now = time.time()
-        costs = g.costs_from(cur)
-        cands = [g.by_id[i] for i in spawn_floors if i not in visited and i != cur.id
-                 and i in costs and now >= banned.get(i, 0)]
-        if not cands:
-            if not visited:                          # nothing reachable at all (all banned)
-                trace("no spawn floor reachable - waiting")
-                time.sleep(1.0)
-                continue
-            visited.clear()                          # round done: start the next one
-            log("  [get21] every spawn floor visited - starting a new round")
-            if on_round is not None:
-                if until():                          # (don't leave the channel for nothing)
-                    c.release_all()
-                    return True
-                on_round()
-                banned.clear()
-                pu.forget()
-            continue
-        q = min(cands, key=lambda q: costs[q.id])
-        trace(f"going to floor {q.id}")
-        cx = (q.x0 + q.x1) / 2
-        log(f"  [get21] floor {cur.id} is clear - on to floor {q.id} (~{costs[q.id]:.0f} s away, "
-            f"{len(spawn_floors) - len(visited) - 1} more this round)")
-        if not run.goto(n, e, tf.world_x(cx), (q.level_at(cx) - tf.oy) * tf.k - tf.cy,
-                        tol=6.0, timeout=60, fight=True):
-            banned[q.id] = time.time() + CHASE_BAN
-            visited.add(q.id)                        # (skipped this round)
-        else:
-            # "arrived" but on another floor (a small step next to the one it stands on:
-            # within goto's tolerance, so it went 10166 -> 10161 over and over without
-            # moving) - count it as done this round; what's on it is in reach from here
-            _, qa = e.here()
-            if qa is None or qa.id != q.id:
-                visited.add(q.id)
-    c.release_all()
-    return False
-
-
-def change_channel(run, tries=3):
-    """Game menu > Channel > next > OK (hunt.CC_KEYS: Esc, Enter, Right, Enter), then wait for
-    the loading screen (the minimap goes away and comes back). The game won't change channel
-    right after a fight, so first stand still until HP has stayed put for CC_CALM s."""
-    from hunt import CC_KEYS, CC_CALM, CC_START_WAIT, CC_LOAD_WAIT
-    from capture import find_minimap
-    c, log = run.c, run.log
-    for attempt in range(tries):
-        c.release_all()
-        calm_from, last_hp = time.time(), None
-        give_up = time.time() + 20
-        while time.time() - calm_from < CC_CALM and time.time() < give_up:
-            c.check_stop()
-            hp = hp_fraction(c.vision.frame())
-            if hp is not None and last_hp is not None and hp < last_hp - 0.01:
-                calm_from = time.time()                  # just got hit
-            if hp is not None:
-                last_hp = hp
-            time.sleep(0.2)
-        log(f"[get21] changing channel{' (again)' if attempt else ''}")
-        for key, wait in CC_KEYS:
-            c.tap(key)
-            time.sleep(wait)
-        pressed, gone = time.time(), False
-        while time.time() < pressed + CC_START_WAIT + CC_LOAD_WAIT:
-            c.check_stop()
-            mm = find_minimap(c.vision.frame())
-            if mm is None:
-                gone = True
-            elif gone:
-                break
-            elif time.time() > pressed + CC_START_WAIT:
-                break
-            time.sleep(0.25)
-        if gone:
-            time.sleep(1.5)                              # let the map finish drawing
-            c.vision.minimap = find_minimap(c.vision.frame())
-            log("[get21] new channel loaded")
-            return True
-        log("[get21] the channel didn't change - closing any menu")
-        c.tap("esc")
-        time.sleep(1.0)
-    return False
-
-
-def rest(run, n, e, hp):
-    run.resting = True
-    try:
-        return _rest(run, n, e, hp)
-    finally:
-        run.resting = False
-
-
-def _rest(run, n, e, hp):
-    """Low HP and no potions: go to the nearest floor no monster spawns on (game data), stand
-    still until HP is back to REST_TO, punching anything that comes up to us."""
-    from hunt import SAME_LEVEL, ATTACK_RANGE, looks_like_loot
-    import mapgraph
-    c, log = run.c, run.log
-    tf, g = n.wz_tf, e.graph
-    dot = mapgraph.DOT_ABOVE_SURFACE
-    spawn_floors = set()
-    for s in n.wz["spawns"]:
-        q = g.at(tf.x(s["x"]), tf.y(s["y"]) - dot)
-        if q is not None:
-            spawn_floors.add(q.id)
-    pm = n.pos()
-
-    def touches_spawns(q):
-        # monsters walk their whole connected floor (and over small steps): a "spawn-free"
-        # floor joined to a spawn floor isn't safe - it died resting on one, blue snails
-        # walking up one after another
-        grp = [g.by_id[i] for i in g.floor_group(q)]
-        if any(r.id in spawn_floors for r in grp):
-            return True
-        for r in grp:
-            for t in g.platforms:
-                if t.id in spawn_floors and (
-                        abs(t.x0 - r.x1) <= 1.0 and abs(t.level_at(t.x0) - r.level_at(r.x1)) <= 15 or
-                        abs(r.x0 - t.x1) <= 1.0 and abs(r.level_at(r.x0) - t.level_at(t.x1)) <= 15):
-                    return True
-        return False
-
-    bad_rest = run.__dict__.setdefault("bad_rest", set())   # floors a monster got to us on
-    ok = [q for q in g.platforms if q.id not in spawn_floors and q.x1 - q.x0 >= 4
-          and q.id not in bad_rest]
-    safe = [q for q in ok if not touches_spawns(q)] or ok
-    f0 = c.vision.frame()
-    me0 = run.player(f0)
-    nothing_near = me0 is not None and not any(
-        abs(m.x - me0[0]) < 350 and abs(m.y - (me0[1] - 12)) < 120
-        for m in run.det.monsters(f0) if not looks_like_loot(m))
-    if hp < REST_HERE_BELOW and nothing_near:
-        # too low to walk past monsters to a rest floor (it died on the way to one at 9%)
-        pm = None
-    here_p = g.at(*pm) if pm else None
-    if here_p is not None:
-        costs = g.costs_from(here_p)
-        reach = [q for q in safe if q.id in costs]
-        if reach:
-            safe = sorted(reach, key=lambda q: costs[q.id])[:1]   # the quickest to get to
-    if pm and safe:
-        q = min(safe, key=lambda q: abs((q.x0 + q.x1) / 2 - pm[0]) + 2 * abs(q.level - pm[1]))
-        cx = (q.x0 + q.x1) / 2
-        wx, wy = tf.world_x(cx), (q.level_at(cx) - tf.oy) * tf.k - tf.cy
-        log(f"[get21] HP {hp:.0%} - resting on floor {q.id} (nothing spawns there)")
-        run.goto(n, e, wx, wy, tol=3.0, timeout=60, fight=True)
-    else:
-        log(f"[get21] HP {hp:.0%} - resting here")
-    c.release_all()
-    pu = Puncher(c)
-    sitting = False                                  # on the chair (HP comes back faster)
-    start = time.time()
-    while time.time() - start < REST_MAX and not run.stopped():
-        f = c.vision.frame()
-        hp = hp_fraction(f)
-        if hp is None or hp < 0.05:
-            check_dead(run, f)
-        if hp is not None and hp >= REST_TO:
-            log(f"[get21] HP {hp:.0%} - back to hunting")
-            return True
-        me = run.player(f)
-        if me is not None:
-            near = [m for m in run.det.monsters(f) if not looks_like_loot(m)
-                    and abs(m.y - (me[1] - 12)) < SAME_LEVEL and abs(m.x - me[0]) <= ATTACK_RANGE + 15]
-            if near:
-                m = min(near, key=lambda m: abs(m.x - me[0]))
-                pm = n.pos()
-                q = g.at(*pm) if pm else None
-                away = "left" if m.x > me[0] else "right"
-                room = q is not None and ((pm[0] - q.x0) if away == "left" else (q.x1 - pm[0])) > 3
-                sitting = False                          # (moving or punching stands it up)
-                if hp is not None and hp < REST_FLEE_BELOW and room:
-                    # too low to trade hits: back away to the other end, let it come again
-                    goal = q.x0 + 1.5 if away == "left" else q.x1 - 1.5
-                    c.move_to(goal, tol=1.0, timeout=4)
-                    c.release_all()
-                    pu.forget()
-                    continue
-                # nowhere to back away to (or HP not that low): fight it out - standing still
-                # and quitting every fight at once is how it died (15 "0 swings, HP low")
-                if q is not None and q.id not in bad_rest:
-                    bad_rest.add(q.id)
-                    log(f"  [get21] a {m.name.replace('_', ' ')} got to the rest spot (floor {q.id}) "
-                        "- not resting there again")
-                fight(run, m, pu, ATTACK_RANGE, log, quit_low=False)
-                continue
-            # nothing within reach. Something on our level close by? look again soon (a 1 s
-            # nap here was the gap between swings on a snail knocked back while resting).
-            # Otherwise sit on the chair (it kept standing: "close" was 300 px, and something
-            # that far was nearly always in sight) - the loop still looks 4x a second
-            coming = [m for m in run.det.monsters(f) if not looks_like_loot(m)
-                      and abs(m.y - (me[1] - 12)) < SAME_LEVEL and abs(m.x - me[0]) <= 120]
-            if coming:
-                time.sleep(0.1)
-                continue
-            if not sitting and c.keys.get("chair"):
-                c.tap(c.keys["pickup"])                  # (loot first: the key would stand it up)
-                time.sleep(0.2)
-                c.tap(c.keys["chair"])
-                sitting = True
-                log("  [get21] sitting on the chair")
-        time.sleep(0.25)
-    log("[get21] rested as long as allowed - back to hunting")
-    return False
+    return StageBrain(run, n, e).hunt(until, timeout=timeout, mobs_only=mobs_only, on_round=on_round)
 
 
 # ---- stage 5: Sam's Suggestion ---------------------------------------------------------------
 def quest_listed(run, *words):
     """True when the Quest Helper shows a line with all these words (lower case, no spaces)."""
-    lines = [t.lower().replace(" ", "") for t in quest_helper(run.c.vision.frame())["lines"]]
+    lines = [t.lower().replace(" ", "") for t in read_helper(run)["lines"]]
     return any(all(w in t for w in words) for t in lines)
 
 
 def sam_quest(run, mid):
     """Stage 5 (Snail Hunting Ground I). Take Sam's quest (defeat 10 Snails, then see the NPC
-    on A Split Road - handed in at a later stage), hitting snails on the way, then on to Snail
-    Hunting Ground II, still hitting what's in the way. Kills along the way count."""
+    on A Split Road - handed in at a later stage; training on III gives the kills), then on to
+    Snail Hunting Ground II."""
     log = run.log
     if quest_listed(run, "suggestion"):
         log("[get21] Sam's Suggestion is already in the Quest Helper")
@@ -2269,14 +1628,14 @@ def train_to(level):
             log("[get21] can't read the level from the status bar - stopping")
             return False
         log(f"[get21] level {now} - hunting here until level {level}")
-        seen = [now]
+        seen, run.level = [now], now
 
         def done():
             # every level up: all the new ability points into STR (the hunt asks this every
             # few seconds, between fights)
             got = lv.read(run.c.vision.frame())
             if got is not None and got > seen[0]:
-                seen[0] = got
+                seen[0] = run.level = got
                 add_str(run)
             return (got or 0) >= level
 
@@ -2290,12 +1649,17 @@ def train_to(level):
     return train
 
 
-def talk_to_each(*names):
-    """A stage: walk to each NPC in turn and talk (accepting quests), hitting what's in the
-    way. An NPC that can't be reached or opens no dialog stops the stage."""
+def talk_to_each(*names, once=0):
+    """A stage: walk to each NPC in turn and talk (accepting quests). An NPC that can't be
+    reached or opens no dialog stops the stage. once: the stage's number - the ones talked to are
+    noted, and skipped when it starts over (after every rest on the way to Mai it walked all the
+    way back to Maria first and never got there, 12-24)."""
     def stage(run, mid):
         run.fighter.log = run.log
         for nm in names:
+            if once and nm in _steps(once):
+                run.log(f"[get21] talked to {nm} already")
+                continue
             r = run.talk_to(mid, nm, fight=True)
             if r == "none":
                 run.log(f"[get21] no dialog with {nm} - stopping here")
@@ -2311,13 +1675,15 @@ def talk_to_each(*names):
                 run.log(f"[get21] talked to {nm} again: {r}")
                 if r != "accepted":
                     break
+            if once:
+                _step_done(once, nm)
             time.sleep(0.8)
         return True
     return stage
 
 
 def then_travel(first, to):
-    """A stage: do `first`, then travel to map `to` (lightly fighting what's in the way)."""
+    """A stage: do `first`, then travel to map `to`."""
     def stage(run, mid):
         if not first(run, mid):
             return False
@@ -2330,23 +1696,8 @@ def go(run, mid, to):
         return True
     run.log(f"[get21] on to {wzmaps.index()[to]['name']}")
     run.fighter.log = run.log
-    run.fighter.light = True
-    try:
-        return travel.travel(to, c=run.c, log=run.log, stop_event=run.stop, fight=True,
-                             max_hops=len(travel.plan(mid, to) or []) + 1)
-    finally:
-        run.fighter.light = False
-
-
-def travel_then_talk(to, *names):
-    """A stage: get to map `to` (if not there yet), then talk to each NPC there."""
-    talk = talk_to_each(*names)
-
-    def stage(run, mid):
-        if not go(run, mid, to):
-            return False
-        return talk(run, to)
-    return stage
+    return travel.travel(to, c=run.c, log=run.log, stop_event=run.stop, fight=True,
+                         max_hops=len(travel.plan(mid, to) or []) + 1)
 
 
 CRATE_HITS = 4           # the wooden box (Reactor.wz 0000001) breaks on its 4th hit (states 0-4)
@@ -2415,7 +1766,7 @@ def loot_around(run, x, spread=(0.0, -1.5, 1.5, -3.0, 3.0, 0.0)):
 
 def pio_counts(run):
     """{"screw": have, "board": have} from the Quest Helper, or None if the quest isn't listed."""
-    q = quest_helper(run.c.vision.frame())
+    q = read_helper(run)
     if not any("pio" in t.lower() for t in q["lines"]):
         return None
     got = {}
@@ -2488,7 +1839,7 @@ def pio_quest(run, mid, timeout=900):
 
 
 def train_then(level, to):
-    """A stage: train here to `level`, then travel to map `to` (fighting what's in the way)."""
+    """A stage: train here to `level`, then travel to map `to`."""
     train = train_to(level)
 
     def stage(run, mid):
@@ -2524,33 +1875,42 @@ def rain_quiz(run, mid, talks=10):
 
 def has_quest(run, *words):
     """Is a quest with all these words (any case) in the Quest Helper?"""
-    lines = [t.lower() for t in quest_helper(run.c.vision.frame())["lines"]]
+    lines = [t.lower() for t in read_helper(run)["lines"]]
     return any(all(w in t for w in words) for t in lines)
 
 
 def amherst(run, mid):
     """Amherst: Maria's letter to Lucas, Rain's quiz, Pio's crates - then back to A Split
-    Road with Lucas's reply. (Lucas's Reply in the Quest Helper = all three done before: Rain
-    and Pio come after Lucas - straight back.)"""
-    if not go(run, mid, "000001010"):
+    Road with Lucas's reply. What's done is noted: a rest in the field on the way back starts the
+    stage over, and it must carry on to A Split Road, not walk to Amherst again."""
+    me, amh = 9, "000001010"
+    done = _steps(me)
+    if "Pio" in done:
+        return go(run, mid, "000000050")
+    if not go(run, mid, amh):
         return False
-    mid = "000001010"
-    if not has_quest(run, "lucas", "reply"):
-        if not talk_to_each("Lucas")(run, mid):
+    pio = pio_counts(run) is not None                    # (his quest is listed: Lucas and Rain are done)
+    if not pio and "Lucas" not in done and has_quest(run, "lucas", "reply"):
+        _step_done(me, "Pio")                            # (all of it done before these notes)
+        return go(run, amh, "000000050")
+    if not pio:
+        if not talk_to_each("Lucas", once=me)(run, amh):
             return False
-        if not rain_quiz(run, mid):
+        if "Rain" not in done and not rain_quiz(run, amh):
             return False
+        _step_done(me, "Rain")
         if pio_counts(run) is None:
-            run.talk_to(mid, "Pio", accept=True)
-        if not pio_quest(run, mid):
-            return False
-    return go(run, mid, "000000050")
+            run.talk_to(amh, "Pio", accept=True)
+    if not pio_quest(run, amh):
+        return False
+    _step_done(me, "Pio")
+    return go(run, amh, "000000050")
 
 
 def mai_counts(run):
     """{"blue": (have, need), "shroom": ..., "red": ...} for Mai's Training from the Quest
     Helper, or None when it isn't listed."""
-    q = quest_helper(run.c.vision.frame())
+    q = read_helper(run)
     # (not "Mai's Final Training": its Orange Mushroom read as this one's Shroom, and it
     # hunted A Split Road for it)
     if not any("mai" in t.lower() and "train" in t.lower() and "final" not in t.lower()
@@ -2590,6 +1950,13 @@ def split_road_back(run, mid):
     if has_quest(run, "lucas", "reply"):
         if not talk_to_each("Maria")(run, mid):
             return False
+    listed = lambda: mai_counts(run) is not None or has_quest(run, "final", "training")
+    if not listed():                                     # (the helper drops quests at times)
+        retick_quests(run, MAI)
+        for _ in range(3):
+            if listed():
+                break
+            time.sleep(0.5)
     if mai_counts(run) is None:
         if has_quest(run, "final", "training"):          # (handed in already: on to the next)
             return biggs_then_field(run, mid)
@@ -2644,7 +2011,7 @@ def get_mai_final(run, mid):
         time.sleep(1.0)
         got = r == "accepted" or has_quest(run, "final", "training")
     if not got:                                          # (the helper drops quests at times)
-        retick_quests(run)
+        retick_quests(run, MAI)
         got = has_quest(run, "final", "training")
     if not got:
         log("[get21] couldn't get Mai's Final Training - stopping")
@@ -2655,12 +2022,16 @@ def get_mai_final(run, mid):
 
 def biggs_then_field(run, mid):
     """Before Mai's Final Training: west to Southperry for Biggs's quest (the user's call),
-    then east to The Field West of Amherst for the Orange Mushroom."""
-    if not go(run, mid, SOUTHPERRY):
-        return False
-    if not talk_to_each("Biggs")(run, SOUTHPERRY):
-        return False
-    return go(run, SOUTHPERRY, FIELD_WEST)
+    then east to The Field West of Amherst for the Orange Mushroom. (Biggs is noted: a rest on
+    A Split Road on the way to the field isn't a reason to go back to him.)"""
+    me = 10
+    if "Biggs" not in _steps(me):
+        if not go(run, mid, SOUTHPERRY):
+            return False
+        mid = SOUTHPERRY
+        if not talk_to_each("Biggs", once=me)(run, mid):
+            return False
+    return go(run, mid, FIELD_WEST)
 
 
 FIELD_WEST = "000001000"     # The Field West of Amherst (Orange Mushrooms)
@@ -2681,9 +2052,45 @@ def _red_tick(frame, x, y):
     return int(((m[:, 0] > 190) & (m[:, 1] < 90) & (m[:, 2] < 90)).sum())
 
 
-def retick_quests(run):
+HELPER_MAX = 5               # quests the Quest Helper holds
+MAI, BIGGS = ("mai", "train"), ("biggs",)   # words of the quests stages 10 and 11 follow
+
+
+def quest_rows(f, ax, ay):
+    """The quest log's In Progress list on this frame: [(title, y of its box, ticked)]. (ax, ay):
+    the In Progress tab."""
+    x0, y0, x1, y1 = ax - 100, ay + 15, ax + 130, ay + 330
+    res, _ = _ocr(np.ascontiguousarray(f[y0:y1, x0:x1, ::-1]))
+    rows = []
+    for quad, text, _ in res or []:
+        if re.search(r"\(\d+\)\s*$", text):               # an area heading, not a quest
+            continue
+        cy = y0 + int(sum(p[1] for p in quad) / 4)
+        rows.append((text, cy, _red_tick(f, ax - 95, cy) >= 4))
+    return rows
+
+
+def tick_plan(rows, want):
+    """Which boxes to click: (untick, tick), both [(title, y)]. The quests in `want` (tuples of
+    words) come first, other quests only when there's room, event quests never: the helper
+    holds 5, and once 5 Christmas quests had filled it Mai's Training couldn't get in. When
+    it's too full for the ones we need, the event quests come out."""
+    event = lambda t: re.search(r"event", t[:10], re.I)
+    wanted = lambda t: any(all(w in t.lower() for w in words) for words in want)
+    on = [r for r in rows if r[2]]
+    need = [r for r in rows if not r[2] and wanted(r[0])]
+    rest = [r for r in rows if not r[2] and not wanted(r[0]) and not event(r[0])]
+    out = []
+    if len(on) + len(need) > HELPER_MAX:
+        out = [r for r in on if event(r[0]) and not wanted(r[0])]
+    room = max(0, HELPER_MAX - len(on) + len(out))
+    return [r[:2] for r in out], [r[:2] for r in (need + rest)[:room]]
+
+
+def retick_quests(run, *want):
     """Quests drop out of the Quest Helper now and then: open the quest log (Q), In Progress,
-    and tick every quest's box that isn't ticked (the user's way to get them back)."""
+    and tick the boxes that aren't ticked (the user's way to get them back) - the ones in
+    `want` first, see tick_plan()."""
     global _ocr
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tools"))
     from mouse import Mouse
@@ -2715,24 +2122,25 @@ def retick_quests(run):
     mouse.click(ax, ay, jitter=1)
     time.sleep(0.5)
     ticked = 0
-    for _ in range(2):
+    clicked = []
+    for _ in range(3):
         mouse.move_to(ax + 450, ay + 400)                     # (the hand covers the boxes)
         time.sleep(0.3)
-        f = c.vision.frame()
-        x0, y0, x1, y1 = ax - 100, ay + 15, ax + 130, ay + 330
-        res, _ = _ocr(np.ascontiguousarray(f[y0:y1, x0:x1, ::-1]))
-        todo = []
-        for quad, text, _ in res or []:
-            if re.search(r"\(\d+\)\s*$", text):               # an area heading, not a quest
-                continue
-            cy = y0 + int(sum(p[1] for p in quad) / 4)
-            if _red_tick(f, ax - 95, cy) < 4:
-                todo.append((text, cy))
+        out, todo = tick_plan(quest_rows(c.vision.frame(), ax, ay), want)
+        # (some never stay ticked - "To Henesys, the Prairie Town" - once is enough for those)
+        todo = [(t, y) for t, y in todo if all(abs(y - o) > 5 for o in clicked)
+                or any(all(w in t.lower() for w in words) for words in want)]
         if not todo:
             break
+        if out:
+            log(f"  [get21] the Quest Helper is full - taking {len(out)} event quest(s) out of it")
+        for text, cy in out:
+            mouse.click(ax - 95, cy, jitter=0)
+            time.sleep(0.4)
         for text, cy in todo:
             log(f"  [get21] ticking '{text}' in the quest log (back into the Quest Helper)")
             mouse.click(ax - 95, cy, jitter=0)
+            clicked.append(cy)
             ticked += 1
             time.sleep(0.4)
     c.tap(QUEST_KEY)                                          # close it
@@ -2760,20 +2168,13 @@ def _field_key(what):
 
 def field_counts(run):
     """{"mush"/"shell"/"cap": have} read off the Quest Helper this frame (only what reads)."""
-    q = quest_helper(run.c.vision.frame())
+    q = read_helper(run)
     got = {}
     for have, need, what in q["counts"]:
         k = _field_key(what)
         if k:                     # (items count past the target: 16/10 shells = done)
             got[k] = max(got.get(k, 0), min(have, FIELD_NEED[k]))
     return got
-
-
-def final_counts(run):
-    """(have, need) of Orange Mushrooms for Mai's Final Training, or None if not listed."""
-    if not has_quest(run, "final"):
-        return None
-    return field_counts(run).get("mush", 0), 1
 
 
 def mai_final(run, mid):
@@ -2786,8 +2187,8 @@ def mai_final(run, mid):
     seen = [lv.read(run.c.vision.frame()) or 0]
     best = {}
     have_final = has_quest(run, "final")
-    if not have_final:
-        retick_quests(run)
+    if not have_final or not has_quest(run, "biggs"):
+        retick_quests(run, MAI, BIGGS)
         have_final = has_quest(run, "final")
     if not have_final:
         log("[get21] Mai's Final Training isn't listed - taking it as handed in")
@@ -2856,10 +2257,9 @@ def mai_final(run, mid):
         # fresh spawns, again - until both quests are in or level 10
         rounds = [0]
 
-        def next_channel():
+        def next_channel(hunter):
             rounds[0] += 1
-            log(f"[get21] round {rounds[0]} of the Orange Mushroom floors done - new channel")
-            change_channel(run)
+            hunter.change_channel(f"round {rounds[0]} of the Orange Mushroom floors done")
 
         if not done() and not hunt_mobs(run, until=done, mobs_only={"Orange Mushroom"},
                                         on_round=next_channel, timeout=4 * 3600):
@@ -3010,13 +2410,15 @@ def shanks_sail(run, mid):
 LITH_STORE = "010000002"      # Lith Harbor Department Store (Mina's shop): no minimap box there
 PERION = "010004000"
 STORE_DOOR = (4247, 436)      # Lith Harbor portal in01 (world px)
-STEPS_FILE = ROOT / "logs" / "get21_steps.json"   # which parts of a stage are done (restarts)
+STEPS_FILE = ROOT / "logs" / "get21_steps.json"   # which parts of a stage are done (restarts),
+                                                  # by which character
 
 
 def _steps(stage):
     try:
         d = json.loads(STEPS_FILE.read_text())
-        return set(d.get("done", [])) if d.get("stage") == stage else set()
+        mine = d.get("stage") == stage and d.get("who") == _char["name"]
+        return set(d.get("done", [])) if mine else set()
     except (OSError, ValueError):
         return set()
 
@@ -3024,7 +2426,7 @@ def _steps(stage):
 def _step_done(stage, step):
     done = _steps(stage) | {step}
     try:
-        STEPS_FILE.write_text(json.dumps({"stage": stage, "done": sorted(done)}))
+        STEPS_FILE.write_text(json.dumps({"stage": stage, "who": _char["name"], "done": sorted(done)}))
     except OSError:
         pass
 
@@ -3535,13 +2937,14 @@ STAGES += [
      "do": train_then(6, "000000050"), "to": "000000050"},
     # (the user said "Mia"; the game data's NPC here is Mai)
     {"name": "Talk to Maria and Mai, then on to Amherst", "maps": ["000000050"],
-     "do": then_travel(talk_to_each("Maria", "Mai"), "000001010"), "to": "000001010"},
+     "do": then_travel(talk_to_each("Maria", "Mai", once=8), "000001010"), "to": "000001010",
+     "notes": {"Maria", "Mai"}},                 # (noted = only the way to `to` is left)
     # (Maria's Letter: hand it to Lucas in Amherst. The field between is on the way: a stop
     # there - a death, a restart - carries on to Amherst)
     {"name": "Maria's letter to Lucas, Rain's quiz, Pio's crates, back to A Split Road",
-     "maps": ["000001010", "000001000"], "do": amherst, "to": "000000050"},
+     "maps": ["000001010", "000001000"], "do": amherst, "to": "000000050", "notes": {"Pio"}},
     {"name": "Lucas's reply to Maria, Mai's Training", "maps": ["000000050"],
-     "do": split_road_back, "to": FIELD_WEST},
+     "do": split_road_back, "to": FIELD_WEST, "notes": {"Biggs"}},
     # (ends in Southperry: a restart there finds stage 11 brought it there - done)
     {"name": "Field West of Amherst to level 10 / Mai's + Biggs's quests, end in Southperry",
      "maps": [FIELD_WEST, "000000050"], "do": mai_final, "to": SOUTHPERRY},
@@ -3560,12 +2963,132 @@ STAGES += [
 
 def rest_here(r, hp):
     """Rest on the map we're on (HP ran low while travelling), then carry on."""
+    from stage_brain import StageBrain
     r.log(f"[get21] HP {hp:.0%} on the way - resting before going on")
     n, e = r.nav()
     try:
-        rest(r, n, e, hp)
-    except (LowHP, Died):
+        StageBrain(r, n, e, hunting=False).rest(hp)
+    except Died:
         pass                                   # (the main loop reads the map again)
+
+
+LEDGE_COST = {"climb": 12, "descend": 12}   # minimap px of walking a move is worth (others: 4)
+SAFE_FAR = 90            # ... and a ledge is looked for up to this far away (13 s of walking)
+ARRIVE_LOW = 60          # ... and arriving on a map with monsters with hardly any HP left
+
+
+def safe_spots(e, cur, x, here, back, tf):
+    """Where to run with low HP between two maps, nearest first: [(cost in minimap px, "ledge",
+    floor) or (cost, "portal", map id)], up to SAFE_FAR away. A ledge: a floor nothing spawns on or
+    can walk onto, a few moves from here at most. A portal: into a map without monsters, or - last,
+    it died on arriving - into `back`, the map we're going to (None: busy on this map)."""
+    import heapq
+    spots, reach = [], e.spawn_reach()
+    quiet = lambda q: not e.spawn_on.get(q.id) and not reach.get(q.id) and q.x1 - q.x0 >= 4
+    done = {}                                       # floor id -> (cost to get there, x there)
+    if cur is not None and e.spawn_on:
+        heap = [(0.0, cur.id, x)]
+        while heap:
+            cost, pid, at = heapq.heappop(heap)
+            if pid in done:
+                continue
+            done[pid] = (cost, at)
+            p = e.graph.by_id[pid]
+            if quiet(p):
+                spots.append((cost, "ledge", p))
+                continue
+            for q, (kind, mx) in e.graph.allowed_moves(p):
+                c = cost + abs(mx - at) + LEDGE_COST.get(kind, 4)
+                if q.id not in done and c <= SAFE_FAR and not e.across_gap(p, q, kind) and e.graph.cost(p, q, kind, mx) is not None:
+                    heapq.heappush(heap, (c, q.id, mx))
+    for p, to in travel.graph().get(here, []):
+        monsters = bool(wzmaps.load(to)["spawns"])
+        px, py = tf.x(p["x"]), tf.y(p["y"]) - 6.5       # (positions are the minimap dot's: 6.5 up)
+        on = min((q for q in e.graph.platforms if q.id in done and q.x0 - 1 <= px <= q.x1 + 1
+                  and abs(q.level_at(px) - py) <= 4), key=lambda q: abs(q.level_at(px) - py), default=None)
+        if on is not None and (to == back or not monsters):
+            cost = done[on.id][0] + abs(px - done[on.id][1])
+            if cost <= SAFE_FAR:
+                spots.append((cost + (ARRIVE_LOW if monsters else 0), "portal", to))
+    return sorted(spots, key=lambda s: s[0])
+
+
+def recover(r, hp, back=None):
+    """HP ran low on the way: run to a safe spot and rest there (else rest where the main loop
+    would), then carry on. back: see safe_spots. False: the game's window didn't come back."""
+    from controller import NotFocused
+    try:
+        if not run_for_safety(r, hp, back):
+            rest_here(r, hp)
+    except Died:
+        pass                                   # (the main loop reads the map again)
+    except NotFocused as ex:
+        r.c.release_all()
+        r.log(f"[get21] {ex}")
+        return travel._wait_focus(r.c, r.stop, r.log)
+    return True
+
+
+def run_for_safety(r, hp, back):
+    """HP ran low between two maps: run to the nearest safe spot without stopping to fight - a
+    ledge nothing spawns on (rest there), or a portal to town (heal there). Walking on to a "safe"
+    floor 1000 px away and fighting on the way got it killed twice on A Split Road (12-24, level
+    3-4); running for the snail map's portal, it arrived with a few HP and a blue snail beside it.
+    False = nothing like that here, or it didn't get there."""
+    n, e = r.nav()
+    e.observe()
+    pos, cur = e.here()
+    if not n.wz or pos is None:
+        return False
+    if not n.wz["spawns"]:
+        heal_in_town(r)
+        return True
+    f, c = r.fighter, r.c
+    for cost, kind, to in safe_spots(e, cur, pos[0], f"{n.wz['id']:09d}", back, n.wz_tf)[:2]:
+        name = f"ledge {to.id}" if kind == "ledge" else f"the portal to {wzmaps.index()[to]['name']}"
+        r.log(f"[get21] HP {hp:.0%} on the way - running for {name} ({cost:.0f} px)")
+        f.flee = True
+        try:
+            if kind == "portal":
+                if travel.travel(to, c=c, log=r.log, stop_event=r.stop, fight=True, max_hops=2):
+                    heal_in_town(r)                    # (if it is one)
+                    return True
+                continue
+            if not run_to_ledge(r, n, e, to):
+                continue
+        finally:
+            f.flee = False
+        from stage_brain import StageBrain
+        StageBrain(r, n, e, hunting=False).rest(hp, here=True)
+        return True
+    return False
+
+
+def run_to_ledge(r, n, e, ledge, timeout=25):
+    """Onto that floor and to its middle, hitting nothing on the way. True when there."""
+    f = r.fighter
+    f.on_map(r.c, n, e)
+    e.walk_tick = lambda pos, direction: r.stopped() or f.ahead(r.c, direction)
+    end = time.time() + timeout
+    while time.time() < end and not r.stopped():
+        f.clear(r.c)                                   # (only looks whether we died)
+        e.observe()
+        p, cur = e.here()
+        if cur is None:
+            if not n.get_off_climbable():
+                e.settle(timeout=1.0)
+        elif cur.id != ledge.id:
+            e.target = ledge
+            if not e.go(cur, ledge):
+                e.failed.pop(ledge.id, None)
+                e.moves_to_target = 0
+        else:
+            if p is not None and abs(p[0] - ledge.cx) > 1.5:
+                r.c.move_to(ledge.cx, tol=1.0, timeout=3)
+            r.c.release_all()
+            return True
+    r.c.release_all()
+    return False
 
 
 def heal_in_town(r):
@@ -3573,6 +3096,7 @@ def heal_in_town(r):
     walking out at the ~45% a revive gives, four red snails on A Split Road took it to 9%."""
     import types
     from nav import Navigator
+    r.c.vision.minimap = None              # (the last map's box: Southperry read as 239x68)
     try:
         n = Navigator(types.SimpleNamespace(vision=r.c.vision))
         if n.wz and n.wz.get("spawns"):
@@ -3696,6 +3220,7 @@ def run(c=None, log=print, stop_event=None, jump=None, potion=None):
         if not flagged:
             log("[get21] stopped")
     finally:
+        travel._fighter = None                   # (the app's own trips make theirs again)
         chat.close()
         watch.close()
         c.release_all()
@@ -3745,6 +3270,14 @@ def _run(c, log, stop_event, jump, potion):
         if not mid:
             log("[get21] can't tell which map this is - stopping")
             return False
+        last = load_progress()
+        if last and load_finished() < last <= len(STAGES):
+            # everything the stage had to do is noted and we're where it leads - by dying or
+            # running to town on the way there: done, not back to its first map
+            was = STAGES[last - 1]
+            if was.get("notes") and mid == was["to"] and was["notes"] <= _steps(last):
+                log(f"[get21] stage {last} is done: on {name}, where it leads")
+                save_progress(last, finished=True)
         n, st = stage_for(mid, load_progress(), load_finished())
         if st is None:
             last = load_progress()
@@ -3759,7 +3292,7 @@ def _run(c, log, stop_event, jump, potion):
                 return True
             if last and 1 <= last <= len(STAGES):
                 # not on the way: revived in town after dying (or walked off) - go back to the
-                # map of the stage we'd got to, fighting what's in the way
+                # map of the stage we'd got to
                 back = STAGES[last - 1]["maps"][0]
                 hops = travel.plan(mid, back)
                 if hops:
@@ -3767,16 +3300,13 @@ def _run(c, log, stop_event, jump, potion):
                     log(f"[get21] on {name} ({mid}) - last stage reached was {last}: "
                         f"going back to {idx[back]['name']} ({len(hops)} maps)")
                     try:
-                        r.fighter.light = True
-                        try:
-                            ok = travel.travel(back, c=c, log=log, stop_event=stop_event, fight=True,
-                                               max_hops=len(hops) + 1)
-                        finally:
-                            r.fighter.light = False
+                        ok = travel.travel(back, c=c, log=log, stop_event=stop_event, fight=True,
+                                           max_hops=len(hops) + 1)
                     except Died:
                         continue
                     except LowHP as ex:
-                        rest_here(r, float(str(ex)))
+                        if not recover(r, float(str(ex)), back):
+                            return False
                         continue
                     except NotFocused as ex:
                         c.release_all()
@@ -3812,7 +3342,8 @@ def _run(c, log, stop_event, jump, potion):
             done.discard(n)                    # (the stage starts over once we're back)
             continue
         except LowHP as ex:
-            rest_here(r, float(str(ex)))
+            if not recover(r, float(str(ex))):
+                return False
             continue
         except NotFocused as ex:
             # the game lost focus (another window clicked): keys were released - wait for it

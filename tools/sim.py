@@ -60,7 +60,7 @@ def _read_only():
     import io
     import os
     real_text, real_bytes, real_open = Path.write_text, Path.write_bytes, builtins.open
-    real_img, real_mkdir = cv2.imwrite, Path.mkdir
+    real_img = cv2.imwrite
     Path.write_text = lambda self, *a, **k: 0 if ReadOnly.blocks(self) else real_text(self, *a, **k)
     Path.write_bytes = lambda self, *a, **k: 0 if ReadOnly.blocks(self) else real_bytes(self, *a, **k)
     cv2.imwrite = lambda path, *a, **k: True if ReadOnly.blocks(path) else real_img(path, *a, **k)
@@ -136,7 +136,7 @@ class World:
                       "name": name if self.a.style == "get21" else self.a.mob} for sx, plat, name in spawns]
         self.t0 = CLOCK.t
         self.hp, self.hp_low, self.deaths = 1.0, 1.0, 0
-        self.kills = self.kills_home = self.exp_events = self.picked = self.dropped = 0
+        self.kills = self.exp_events = self.picked = self.dropped = 0
         self.touched = self.left_alive = self.air = self.trips = 0
         self.exp_due, self.drops, self.gaps, self.t_kill = [], [], [], None
         self.next_push = float("inf")      # (begin() sets it)
@@ -293,7 +293,6 @@ class World:
         if m["hp"] <= 0:
             m.update(dead_until=t + self.a.respawn, died=t)
             self.kills += 1
-            self.kills_home += q.id in self.home_ids
             self.exp_due.append(t + 0.4)
             self.t_kill = t
             if self.rng.random() < 0.6:
@@ -411,7 +410,7 @@ class Controller(controller.Controller):
         self.w.held.discard(k)
 
 class Det:
-    knows_items, knows_platforms, knows_climbables = True, False, False
+    knows_platforms, knows_climbables = False, False
 
     def __init__(self, w):
         self.w = w
@@ -533,7 +532,6 @@ def fake_game(a):
 
     class LootLog:
         ok, _ocr, mesos, pickups, items, recent = True, None if a.no_exp else object(), 0, 0, {}, []
-        last_pickup = last_exp_event = 0.0
         exp_events = property(lambda self: world().exp_events)
 
         def __init__(self, *x, **k):

@@ -120,7 +120,6 @@ class Explorer:
         self.next_discover = 0
         self.ropes = RopeDetector()
         self.next_rope_scan = 0
-        self.last_ropes = []
         self.next_draw = 0
         self.last_minimap = frame[y0:y1, x0:x1].copy()
 
@@ -268,7 +267,7 @@ class Explorer:
         return d
 
     def apply_hints(self):
-        """Corrections from the Map tab (maphints.py), saved in layouts/<map>_hints.json:
+        """Corrections from the Learned map page (maphints.py), saved in layouts/<map>_hints.json:
         platforms marked fake / safe / avoid, moves marked works / broken or taught, ropes
         marked dead / ok. Checked every couple of seconds; applied when the file changes."""
         now = time.time()
@@ -456,7 +455,6 @@ class Explorer:
         self.next_rope_scan = time.time() + every
         added = 0
         found = self.climb_source(frame) if self.climb_source else self.ropes.detect(frame)
-        self.last_ropes = found
         if self.climb_source:
             self.check_mapped_ropes(found, player_screen, player_mm, frame.shape[1], frame.shape[0])
         if getattr(self.n, "wz", None):
@@ -1932,7 +1930,7 @@ class Explorer:
         return None
 
     def stay_step(self, p, cur, player_screen=None):
-        """Stay mode: hold the chosen floor(s) - picked on the Rotation tab, or the one we
+        """Stay mode: hold the chosen floor(s) - picked under Training > Floors, or the one we
         started on. Walk a floor end to end and back (the hunter fights everything met on the
         way), then on to the next chosen floor; knocked off -> route back."""
         h = self.ensure_home(cur)
@@ -1943,8 +1941,8 @@ class Explorer:
         return self._stay_step(p, cur, h, player_screen)
 
     def ensure_home(self, cur):
-        """Stay mode's floors for this map, picked now if not yet: the chosen ones (Rotation
-        tab) or the floor `cur` we're on. The hunter calls this on its first tick - picked
+        """Stay mode's floors for this map, picked now if not yet: the chosen ones or
+        the floor `cur` we're on. The hunter calls this on its first tick - picked
         only once nothing was left to fight, a busy start floor left it unknown, and a knock
         down from there went unnoticed (it fought the floor below for good)."""
         key = self.n.layout.key

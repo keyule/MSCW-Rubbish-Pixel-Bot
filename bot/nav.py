@@ -811,7 +811,6 @@ class Navigator:
         finally:
             self.c.up(d)
             self.c.up(jump)
-        self.jg_last = {"x": x, "takeoff": takeoff, "floor_y": floor_y, "caught": caught, "trace": trace}
         if not caught:
             self.c.up("up")
             rope["jg_miss"] = rope.get("jg_miss", 0) + 1

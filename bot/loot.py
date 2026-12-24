@@ -72,9 +72,7 @@ class LootLog:
         self.mesos = 0
         self.pickups = 0
         self.exp_events = 0                 # "You received EXP" lines: one per kill
-        self.last_exp_event = 0.0
         self.recent = []                    # (time, text) newest last
-        self.last_pickup = 0.0
         self._prev = []
         self._stop = threading.Event()
         self._ocr = None
@@ -179,10 +177,8 @@ class LootLog:
                             self.mesos += n
                         else:
                             self.exp_events += 1
-                            self.last_exp_event = time.time()
                             continue
                         self.pickups += 1
-                        self.last_pickup = time.time()
                         self.recent = (self.recent + [(time.time(), text)])[-30:]
                         self.log(f"[loot] {text}")
                     self._prev = texts

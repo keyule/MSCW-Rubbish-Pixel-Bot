@@ -75,7 +75,6 @@ class ViewFinder:
             P[py0:py0 + ph, px0:px0 + pw] = gray
             M[py0:py0 + ph, px0:px0 + pw] = (rgba[..., 3] > 128).astype(np.float32)
             self.pic = (P * M, P * P * M, M)
-            self.pic_quality = None
         self.scroll_x = self.full[0] > W + 2.5
         self.scroll_y = self.full[1] > H + 2.5
         self.scrolls = self.scroll_x or self.scroll_y
@@ -244,7 +243,7 @@ class ViewFinder:
             if full:
                 self._pic_full_at = now
             if off is not None and q <= self.PIC_GOOD:
-                self.offset, self.score, self.pic_quality = off, q, q
+                self.offset, self.score = off, q
                 self._known = True
                 self.how = f"minimap picture ({q:.0f})"
                 self._prev = gray
@@ -253,12 +252,11 @@ class ViewFinder:
                 off, q = self._picture(gray)
                 self._pic_full_at = now
                 if off is not None and q <= self.PIC_GOOD:
-                    self.offset, self.score, self.pic_quality = off, q, q
+                    self.offset, self.score = off, q
                     self._known = True
                     self.how = f"minimap picture, full search ({q:.0f})"
                     self._prev = gray
                     return self.offset
-            self.pic_quality = q
         ox, oy = self.offset
         how = []
         slid = self._slide(gray)

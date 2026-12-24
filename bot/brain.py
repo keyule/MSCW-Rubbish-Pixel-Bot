@@ -32,6 +32,7 @@ from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
+import abilities
 import alert
 import hunt
 from capture import exp_fraction, find_minimap, hp_fraction, is_foreground, mp_fraction
@@ -82,6 +83,7 @@ STILL_PX = 2.5        # minimap px: all those swings at one spot = scenery read 
 SURE_MOB = 0.80       # ... where from then on only detections this sure count (or an HP bar)
 POT_SHOWS = 0.9       # s after a drink its HP/MP must be showing on the bar
 QUIET_FOR = 0.3       # s with nothing left to fight before resting or walking on (fight_off)
+LEVEL_EVERY = 2.0     # s between looks at the level on the status bar
 NO_GAME_STOP = 10.0   # s without HP bar, MP bar and minimap (login screen): stop the run
 FAR_FOR = 0.5         # s to keep swinging at a monster just past reach before stepping closer
 SWING_LEFT = 0.9         # s a swing can still be playing after the attack key is let go
@@ -123,6 +125,7 @@ class Brain(hunt.Hunter):
         self._ghosts = []               # drops that were gone before we got to them: (x, when)
         self._parking = False           # the run is over: walking to a safe spot
         self._committed = False         # the explorer is moving us (rope, jump, walk)
+        self._lv_look = 0.0
         self._here_only = False         # resting: nothing but fighting what's on this floor
         self._resting = False
         self._walk_dir = None
@@ -219,9 +222,26 @@ class Brain(hunt.Hunter):
             if not self.ready(look):
                 return
         act = self.decide(look)
+        if self.points_due and act.kind == "travel" and look.cur is not None and self.spend_points():
+            return
         self.note(act, look)
         self.do(act, look)
         self.between(look.t + LOOK_EVERY)
+
+    def spend_points(self):
+        """After a level-up, with nothing to fight or pick up here: the ability points (the app's
+        Character page). True if the stat window was opened."""
+        self.points_due = False
+        if not (self.stat_plan and self.stat_plan["on"]):
+            return False
+        self.let_go()
+        self.set_intent("adding ability points")
+        self._committed, self._last_look = True, 0.0         # (the HP watcher still drinks)
+        try:
+            abilities.spend(self.c, self.stat_plan, level=self.level, who=self.character)
+        finally:
+            self._committed = False
+        return True
 
     # ================================================================ seeing
     def sense(self, frame):
@@ -242,6 +262,9 @@ class Brain(hunt.Hunter):
         look.cur = self._here_plat = self.explorer.graph.at(*mm)
         self.note_hp(self.hp, mm)
         self.explorer.hp = self.hp
+        if now - self._lv_look > LEVEL_EVERY:
+            self._lv_look = now
+            self.note_level(frame)
         items = self.matched_drops(self.d.items(frame), frame, px, feet, mm)
         mobs = [m for m in self.d.monsters(frame)
                 if self.real_monster(m) and not looks_like_loot(m) and not on_a_drop(m, items)]
@@ -671,7 +694,7 @@ class Brain(hunt.Hunter):
         """The monster to go for: the one we're on until it's dead - unless another is in reach
         and it isn't, or another stands in the way. None: nothing worth fighting."""
         now, t = look.t, self.follow(look)
-        px, mm = look.px, look.mm
+        px = look.px
         cands = sorted((m for m in look.fight if not self.fading(m, look)), key=lambda m: abs(m.x - px))
         if t is not None:
             dx = self.offset(t, look)

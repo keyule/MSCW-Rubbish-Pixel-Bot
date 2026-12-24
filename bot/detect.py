@@ -151,7 +151,6 @@ class Detector:
             frame[y0:y1, x0:x1] = 0
         return frame
 
-    knows_items = False
     knows_platforms = False
 
     def items(self, frame):
@@ -325,10 +324,6 @@ class YoloDetector(Detector):
                 d = dataclasses.replace(d, name=kind)
             out.append(d)
         return out
-
-    @property
-    def knows_items(self):
-        return "item" in self.model.names.values()
 
     @property
     def knows_platforms(self):

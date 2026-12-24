@@ -13,7 +13,6 @@ Writes dataset11/{images,labels}/{train,val}, dataset11/{train,val}.txt and data
 """
 import sys as _sys, pathlib as _pl  # (bot/ and training/ modules)
 _sys.path[:0] = [str(_pl.Path(__file__).resolve().parents[1] / _d) for _d in ("bot", "training")]
-import os
 import random
 import shutil
 import sys

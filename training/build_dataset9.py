@@ -25,7 +25,6 @@ from collections import Counter
 from pathlib import Path
 
 import cv2
-import numpy as np
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "dataset"

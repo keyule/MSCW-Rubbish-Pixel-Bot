@@ -12,10 +12,13 @@ while the game runs. It:
 - reads HP / MP / EXP, the minimap and the chat messages ("You received EXP", loot),
 - knows every map's exact layout from the game's own data files (read once from disk),
 - hunts across a whole map (or only the floors you pick), loots, climbs ropes, drinks potions,
-  re-casts buffs and feeds the pet on timers,
+  re-casts buffs on timers,
+- trains on one map or goes round several, as many minutes on each as you say,
+- adds the stat points of a level-up by your goals (say DEX to 40, the rest into STR),
+- can take a brand-new character through the beginner maps by itself (*Get to 21*, below),
 - stops and calls you (sound + optional Discord message) when an event pop-up appears or the
-  game closes - it does **not** solve lie detectors or event pop-ups. If the character dies, it
-  stops.
+  game closes - it does **not** solve lie detectors or event pop-ups. If the character dies while
+  hunting, it stops.
 
 > **Warning.** Bots are against MapleStory's terms of service. Using one can get your account
 > banned. Use it at your own risk.
@@ -79,21 +82,20 @@ map data. Wait until it says *Setup done*. (Run it again after a big game patch.
 1. Start MapleStory, log in, and go to the map you want to hunt. Keep the game window at its
    normal size, not minimised and not covered by other windows.
 2. Double-click **`start.bat`**. The *Mesos Watch* window opens.
-3. Open the **Settings** tab and set your keys (click the keyboard button next to a box and
-   press the key): attack, pick up, jump, potions, your skill, buffs and pet food. Press
-   **Save**.
-4. Optional: open the **Rotation** tab and pick how it moves around the map (below).
-5. Click into the game window and press **F9** to start. **F9** again stops it. **F10**
-   walks to a safe spot first, then stops.
+3. On the **Settings** page click each key and press the one the game uses: attack, pick up,
+   jump, potions, buffs. On the **Character** page: your skill keys. Everything saves itself.
+4. Optional: on the **Training** page pick the maps, and how it goes round them (below).
+5. Press **Start**, or **F9** with the game in front. The same again stops it. **F10** walks to a
+   safe spot first, then stops.
 
 The bot pauses by itself whenever the game is not the active window, and lets go of every key.
 Stop it before you take over the keyboard.
 
 ### Profiles
 
-The **Profile** bar at the top of the window holds complete sets of settings: keys, potions,
-buffs, rotation and its chosen floors, maps to hunt, monster rules, Discord alerts. Use one per
-character or per hunting spot.
+The **Profile** list at the bottom left holds complete sets of settings: keys, potions, buffs,
+stat goals, training plan, chosen floors, monster rules, Discord alerts. Use one per character or
+per hunting spot. The **...** beside it has:
 
 - **New** makes a copy of the current profile under any name you like, and switches to it.
 - **Rename** and **Delete** act on the profile in use. You can't delete the last one.
@@ -102,36 +104,86 @@ character or per hunting spot.
 Your settings from before profiles existed become the first profile, called "Swordsman".
 `python app.py -u --profile="Night grind"` starts with that profile.
 
-### The tabs
+### The window
 
-| tab | what it's for |
+The top always shows who is playing: name, level, job, map, HP / MP / EXP, what Start will do
+(or how long is left on this map), and one big **Start / Stop** button. It stops whatever is
+playing the character. Below it, one page at a time:
+
+| page | what it's for |
 |---|---|
-| Log | what the bot is doing and why. Read this first when something looks wrong. |
-| Loot | items and mesos picked up this run. |
-| Map | the map as the bot understands it. Click floors and ropes to correct it. |
-| Travel | walk to another map, or hunt several maps in turn. |
-| Rotation | how it moves around the map - see below. |
-| Settings | keys, potions (HP/MP %), buffs and pet food timers, run length, attack range. |
-| Monsters | per monster: use the skill, plain attacks, or skip it. |
-| Learn | fix frames the detector got wrong; these become training data. |
+| Home | the live picture with what the bot sees, EXP and kills per hour, time to the next level, the log and the loot. Read the log first when something looks wrong. |
+| Training | **Maps**: where to train and for how long. **Floors**: how it goes round a map. **Monsters**: per monster, use the skill, plain attacks, or skip it. |
+| Character | stat goals, class, weapon, attack range, skill and chair keys. |
+| Get to 21 | take a new character through the beginner maps - see below. |
+| Settings | keys, potions, buffs, when to stop (minutes or level), channel changes, hotkeys. |
+| Advanced | **Learned map**: the map as the bot understands it, click floors and ropes to correct it. **Fix detections**: frames the detector got wrong; these become training data. **Tools**: learn while you play, record a minute, detector model. |
+
+Changes save themselves after a moment (the bottom line says so, or what's wrong with them) and
+reach a running bot too. Only a changed list of maps waits for the next Start.
+
+### Training plan
+
+On **Training > Maps**, find a map and press **Add to plan**.
+
+- **No map** - trains right where the character stands.
+- **One map** - walks there and stays.
+- **Several maps** - trains on each in turn, back and forth along the list. Set the minutes per map;
+  *Vary each turn by 2* makes every turn 1-2 minutes longer or shorter at random. From map to map it
+  always clears every floor.
+
+### Stat points
+
+On the **Character** page, give a stat a goal and say where everything else goes:
+
+- **Up to 40** - points go in until the stat is 40.
+- **Level + 5** - keeps the stat 5 above the character's level.
+- Goals are filled from the top; what's left goes into the stat you pick, or is kept.
+
+The orange line shows what the next level-up will do. With *Add points after a level-up* on, the
+bot opens the stat window (key S, or yours) on its way between two floors after a level-up, checks
+the numbers after every click and closes it. *Add points now* does it at once. Points can't be
+taken back, so look at the goals before you turn it on.
 
 ### Rotation modes
+
+On **Training > Floors**, for training on one map:
 
 - **Rotate fast** - laps over the floors where monsters spawn and moves on as soon as a floor
   looks empty. Good when monsters are weak.
 - **Clear each floor** - fights every monster it meets, also on floors it passes through, and
   walks each floor before moving on. Takes fewer hits.
-- **Stay on chosen floors** - click floors on the map in the Rotation tab (in the order to walk
+- **Stay on chosen floors** - click floors on the map there (in the order to walk
   them). It walks a floor until both ends have been in view, then goes to the next. Nothing
   picked = the floor it starts on. Knocked off, it fights its way back. Choose another map in the
-  *Map* list to set it up before you go there. Changes save by themselves.
+  list to set it up before you go there.
 - **Off** - no laps; it goes wherever it sees monsters.
 
-### Buffs and pet food
+### Get to 21
 
-Up to three buffs and pet food, each with a key and a time in seconds (blank or 0 = off). The
-time varies a little each cast (150 s becomes 140-160 s) so it isn't the exact same gap every
-time.
+For a new character: quests, training and travel from the first map to level 21, in 15 stages.
+Press **Start Get to 21** on its page with the character logged in. It reads the map and carries on
+from the stage that belongs there, so you can stop and start it anywhere; what is done is
+remembered per character.
+
+- In the game, set jump to Space, moving to the arrow keys, NPC chat to N, character stats to S
+  and the quest log to Q. Keep the minimap open and the quest helper expanded.
+- It fights only where it trains. Between maps and quest NPCs it walks past monsters, and rests on
+  a quiet ledge when HP is low.
+- Up to Mushroom Garden (the last stage) it rests instead of drinking potions. There it uses the
+  potions, skill and monster choices of the profile named on its page. Stat points follow that
+  profile's goals all the way (nothing set: all into STR).
+- If the character dies it revives, heals up in town and walks back.
+- Stages 1-11 have been played in the game with the current hunting loop. Stages 12-15 were last
+  played with the one before it, so keep an eye on those.
+- **Known problem:** it believes a single misread of the quest helper. On The Field West of Amherst
+  it can leave without the Orange Mushroom Cap; if that happens, look at the quest helper and get
+  the cap yourself.
+
+### Buffs
+
+Up to three buffs, each with a key and a time in seconds (blank or 0 = off). The time varies a
+little each cast (150 s becomes 140-160 s) so it isn't the exact same gap every time.
 
 ### Discord alerts (optional)
 
@@ -146,7 +198,7 @@ window closes.
   the bot was tuned on (1382x806 client).
 - It doesn't press keys: the Interception driver isn't installed, or you didn't restart.
 - It walks into walls or misses jumps on a new map: let it run a while, it learns which moves
-  work; or fix it in the Map tab.
+  work; or fix it under Advanced > Learned map.
 - Look at the newest file in `logs/` - every decision is written there.
 
 ---
@@ -168,10 +220,12 @@ again while it walks, so a monster on the way is fought, not walked past. In ord
 
 1. **Look** - the minimap dot gives the map position, the name tag the screen position. The map
    name (OCR) is the key for everything saved about a map in `layouts/`.
-2. **Look after itself** - potions, buffs/pet timers, resting (`hunt.py`); `watch.py` notices death,
+2. **Look after itself** - potions, buff timers, resting (`hunt.py`); `watch.py` notices death,
    other players and runes, and `alert.py` sounds the alarm for event pop-ups.
 3. **Fight** - the nearest real monster on our floor: walk into range, hold the attack key until
-   it's dead. A kill counts when a "You received EXP" message appears (`loot.py`).
+   it's dead. The game starts a swing on a key *press*, so while the key is held it is sent again
+   and again, as a keyboard does (`keep_swinging` in `controller.py`). A kill counts when a "You
+   received EXP" message appears (`loot.py`).
 4. **Loot** - nothing to fight: walk to the drops on our floor.
 5. **Move** - nothing left here: `explore.py` picks the next floor (rotation mode) and plans a
    route over the map graph (`worldmap.py`), with jumps simulated against the real walls.
@@ -188,8 +242,10 @@ is low.
 |---|---|
 | (main folder) | `app.py` (run this), `setup.bat`, `start.bat`, `requirements.txt`, your `settings.json` |
 | `bot/` | everything the bot runs on - the files below |
+| `ui/` | the pages of the window |
 | `training/` | building datasets, labelling and training the detector |
-| `tools/` | extras the bot doesn't use while running: `sim.py` (offline simulator, below), `calibrate_jumps.py`, `mouse.py` |
+| `tests/` | the automatic tests (below) |
+| `tools/` | `sim.py` (offline simulator, below); `test_climb.py`, `test_rope.py` and `calibrate_jumps.py` move the character in the running game to try climbs, ropes and jumps; `mouse.py` (the mouse, for `get21.py`) |
 | `layouts/` | what the bot knows per map (learned moves, your corrections, kill tallies) and `layouts/wz/`, the map data read from the game |
 | `templates/` | small pictures the bot matches (damage digits, rope) and pictures read from the game |
 | `runs/detect/runs/` | trained detector models (`maple13a` is the one in use) |
@@ -202,11 +258,15 @@ or `python training/train.py`.
 
 | file | what it does |
 |---|---|
-| `../app.py` | the Mesos Watch window (Tk), settings, hotkeys, starts the `Brain`. `python app.py --minutes=N` runs without a window. |
+| `../app.py` | the Mesos Watch window: header, sidebar, profiles, hotkeys, starts the training. `python app.py --minutes=N` runs without a window. |
+| `../ui/` | its pages: `home.py`, `training.py`, `person.py` (Character), `get21page.py`, `settings.py`, `advanced.py`; `theme.py` (colours and building blocks, on [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter)); `config.py` (settings.json, profiles, and handing them to the bot). |
+| `session.py` | one training session: the maps of the plan in turn, how long on each, the trips between them. |
 | `brain.py` | the hunting loop: look, decide (fight / loot / move on), act. |
 | `hunt.py` | what the loop stands on (`Hunter`): telling real monsters from misreadings, kill counting, buffs, resting, channel changes, unsticking. |
 | `stage_brain.py` | the same loop for Get to 21's stages and for fights on trips. |
 | `get21.py` | Get to 21: the stages, their quests and NPC talks, dying and coming back. |
+| `character.py` | who is playing: name, job and level off the status bar, and what is remembered per character. |
+| `abilities.py` | stat goals: how to split the points, reading the stat window, clicking them in. |
 | `explore.py` | moving around the map: rotation modes, floor sweeps, executing moves (walk, jump, climb, drop...). |
 | `worldmap.py` | the map graph: floors, moves that worked/failed, route planning. |
 | `mapgraph.py` | `Platform` and the rules for which moves exist between floors. |
@@ -214,21 +274,27 @@ or `python training/train.py`.
 | `moves.py`, `game_physics.py` | jump measurements and landing prediction. |
 | `controller.py` | keys through Interception, walking to a minimap x, attacks and skills. |
 | `capture.py` | screen grabs, minimap, player dot, HP/MP/EXP bars, OCR. |
+| `minimapview.py`, `screenpos.py`, `screenfloor.py` | where we are, more exactly than the minimap dot: scrolling minimaps, the position from the scenery, the floor from the ledges on screen. |
 | `detect.py` | the YOLO detector and its filters. |
+| `dmg_numbers.py`, `drop_match.py`, `ropes.py` | things found by their exact game picture: damage numbers, drops, ropes. |
 | `loot.py` | OCR of the chat: EXP messages (kills) and loot. |
 | `wzmaps.py`, `wzread.py` | reads map layouts, ropes, portals and spawns from the game's WZ files into `layouts/wz/`. |
-| `floorpick.py` | data for the Rotation tab's floor picker. |
+| `wz_sprites.py`, `wz_items.py`, `weapon_reach.py` | the same for monster pictures, item pictures and how far each weapon hits. |
+| `floorpick.py` | data for the floor picker (Training > Floors). |
 | `travel.py` | walking between maps through portals. |
 | `watch.py`, `alert.py` | safety checks, sound and Discord alerts. |
-| `maphints.py` | what the Map tab reads and writes: the bot's current map, learned floors and your corrections. |
+| `maphints.py` | what the Learned map page reads and writes: the bot's current map, learned floors and your corrections. |
+| `learn_ui.py` | the Fix detections page. |
+| `record_clip.py` | records the game window to `recordings/`. |
 
 ### Extending it
 
-- **Another class** - `PROFILES` in `app.py` and `profiles` in the settings (inside each named
-  profile, under the Class picker): skill key, when to use it (MP), chair. Attack reach per weapon is in `bot/weapon_reach.py`.
+- **Another class** - `PROFILES` in `ui/config.py` and `profiles` in the settings (inside each named
+  profile, under the Class picker): attack range, skill key, when to use it (MP), chair. A class in `MELEE` can take its
+  range from the weapon (`bot/weapon_reach.py`); for any other the window asks only for a distance.
 - **A new map** - nothing to do if the game data was read: the layout comes from `layouts/wz/`.
   Hunting quality depends on the detector knowing that map's monsters (see training).
-- **Moves the bot gets wrong** - mark a rope or move as dead/works in the Map tab; corrections
+- **Moves the bot gets wrong** - mark a rope or move as dead/works under Advanced > Learned map; corrections
   go to `layouts/<map>_hints.json` and the running bot picks them up.
 - **Tuning** - constants are at the top of `bot/brain.py`, `bot/hunt.py` and `bot/explore.py`, each with a
   comment on why it has that value.
@@ -236,6 +302,21 @@ or `python training/train.py`.
   shows the map the bot believes in.
 
 ---
+
+### Tests
+
+```
+python tests/run.py                 # all of them, about 10 seconds
+python tests/run.py rounds quests   # only tests/test_rounds.py and tests/test_quests.py
+```
+
+No game needed, no keys pressed, nothing of the bot's own files changed. Most tests let the bot's
+real code play the simulator's fake game: attacking, hunting, trips, resting, rounds over a
+monster's floors, planning routes, the training plan, stat goals, Get to 21's quests, the app's window. `test_project.py` checks
+that every file compiles, that this README names files that exist, and that nothing private
+(settings, name tags, webhook) is about to be uploaded. Tests on real maps are skipped without the
+game's map data (step 4). Run them after every change; when the bot does something wrong in the
+game, add a test for it to the file it belongs in - `fake.py` has what they share.
 
 ### Testing offline: the simulator
 
@@ -252,8 +333,10 @@ python tools/sim.py --brain my_brain.py                             # try anothe
 ```
 
 `--map` is a file name in `layouts/`, `--wz` the map's id in the game data (step 4). `--seed 1
---log run.log --picture run.png` looks at one run closely. A jump or climb is a flat 1-3 s, so it
-tests the bot's decisions, not its movement.
+--log run.log --picture run.png` looks at one run closely. A jump or climb is a flat 1-3 s and
+always works, so it tests the bot's decisions, not its movement. It is only as right as what it
+assumes about the game: it once let a held key swing by itself, which hid that the real bot stood
+still between swings. When live and simulated runs disagree, believe the live one.
 
 ## Training the detector
 
@@ -263,7 +346,7 @@ maps or monsters it needs more training. You need the game's `Data` folder (step
 
 1. **Collect frames** - hunt on the new map; the bot saves frames it was unsure about to
    `dataset_raw/review/`. `python training/grab_frames.py` saves frames while you play yourself.
-2. **Label them** - open the **Learn** tab: each frame shows the model's boxes. *Correct* if
+2. **Label them** - open **Advanced > Fix detections**: each frame shows the model's boxes. *Correct* if
    they're right, otherwise delete wrong boxes, drag new ones, pick the class, *Save*.
    (`python training/label_tool.py` is the older full labelling tool.)
 3. **Monster pictures from the game** - `python bot/wz_sprites.py` cuts every monster's animation
@@ -272,7 +355,7 @@ maps or monsters it needs more training. You need the game's `Data` folder (step
 4. **Train** - `python training/train.py 60 --from runs/detect/runs/maple13a/weights/best.pt --data <dataset yaml> --name maple14`
    (CPU works but takes hours; with an AMD/NVIDIA GPU use a GPU build of PyTorch and add
    `--device 0`). Scripts that train must keep the `if __name__ == "__main__":` guard on Windows.
-5. **Use it** - pick the new model in Settings (*Model*).
+5. **Use it** - pick the new model under Advanced > Tools (*Monster detector*).
 
 Retrain rather than loosening the detector's filters: most false monsters are players, pets
 or scenery the model hasn't seen.
@@ -282,5 +365,6 @@ or scenery the model hasn't seen.
 ## Privacy
 
 `settings.json` (keys, character names, Discord webhook), `logs/` and `recordings/` (other
-players' names) and `templates/nametag_*` / `chair_*` (your characters) are in `.gitignore`.
+players' names), `templates/nametag_*` / `chair_*` and `layouts/physics_*` (your characters) are in
+`.gitignore`.
 Keep it that way.

@@ -96,7 +96,6 @@ class WzFile:
             raise ValueError("not a WZ file")
         r.p = 12
         self.start = r.u32()
-        self.hash = None
         self.entries = None
         # newer clients may or may not write the 2-byte version; try both, and every version
         for skip in (2, 0):
@@ -106,7 +105,7 @@ class WzFile:
                 except Exception:
                     continue
                 if e and all(self._looks_like_img(x) for x in e if x[0] == "img"):
-                    self.hash, self.entries, self.version = _version_hash(v), e, v
+                    self.entries, self.version = e, v
                     break
             if self.entries:
                 break

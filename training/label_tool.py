@@ -21,7 +21,7 @@ import json
 import sys
 import tkinter as tk
 from pathlib import Path
-from tkinter import simpledialog, ttk
+from tkinter import simpledialog
 
 import cv2
 import numpy as np

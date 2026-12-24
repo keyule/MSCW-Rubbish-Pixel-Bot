@@ -1,4 +1,4 @@
-"""Data for the Rotation tab's floor picker: a map's floors, ropes, portals and spawns from the
+"""Data for the floor picker (Training > Floors): a map's floors, ropes, portals and spawns from the
 game data (world coordinates, for drawing), and which pieces make up one walkable floor - the
 same grouping the bot uses (worldmap.Graph.floor_group), so what you pick is what it walks."""
 import json
@@ -82,7 +82,7 @@ def _groups(key, m, tf, layout, spawn_on):
 
 def known_maps():
     """[(key, wz id, name)] for every map the bot has a layout for and the game data knows,
-    sorted by name - the Rotation tab's map list (set up floors on maps you're not on)."""
+    sorted by name - the floor picker's map list (set up floors on maps you're not on)."""
     import re
     try:
         index = json.loads((wzmaps.WZ_DIR / "index.json").read_text())

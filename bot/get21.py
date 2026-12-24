@@ -15,24 +15,13 @@ NPC dialogs: N opens the chat with the nearest NPC, Enter = Next / OK / pick the
 in the list, Y = Accept. Which button is showing is told from small pictures of the buttons
 (templates/ui/npc_*.png).
 
-Stages so far:
-  1. Mushroom Town - West Entrance (the first map): walk to the portal and go through.
-  2. Mushroom Town (000000010): on to the next Mushroom Town map (000000020).
-  3. Mushroom Town (000000020): east portal to East Entrance to Mushroom Town (000000030).
-  4. East Entrance to Mushroom Town (000000030): quest "Todd's How-to-Hunt" (quest 1005) -
-     take it from Todd, defeat 3 Tutorial Jr. Sentinels and pick up 3 Jr. Sentinel Shellpieces,
-     hand them to Peter by the exit, then through the portal to Snail Hunting Ground I.
-  5. Snail Hunting Ground I (000000040): quest "Sam's Suggestion" (1006) - take it from Sam,
-     hitting snails on the way; on to Snail Hunting Ground II, hitting snails in the way (the
-     quest wants 10 Snails, then NPC 11 on A Split Road).
-  6. Snail Hunting Ground II (000000041): through to Snail Hunting Ground III.
-  7. Snail Hunting Ground III (000000042): hunt until level 8 (no potions: rest on a floor no
-     monster can walk onto). The level is read from the status bar (learned digit pictures,
-     Level).
+The stages, in order: STAGES, near the end of this file (the app's Get to 21 page lists them).
+
+It fights only on the stages that hunt. Walking to another map or to a quest NPC it walks past
+monsters, and goes to a quiet ledge to rest when HP runs low.
 
 Dying: it clicks Revive in Town, heals up in town, and walks back to the map of the last stage
-it reached (logs/get21_progress.json) - only hitting monsters within a step on the way, resting
-partway if HP runs low.
+it reached (logs/get21_progress.json).
 """
 import glob
 import json
@@ -49,6 +38,8 @@ if __name__ == "__main__":
     # hunt.py and stage_brain.py import get21: give them this module, not a second copy of it
     # (the copy's Died wasn't the one caught here: the character died and the run crashed)
     sys.modules["get21"] = sys.modules["__main__"]
+import abilities
+import character
 import travel
 import wzmaps
 from capture import hp_fraction, mp_fraction
@@ -749,73 +740,19 @@ def crates_on_screen(frame, thr=0.8):
 
 
 # ---- the character's level --------------------------------------------------------------------
-LV_AREA = (320, 760, 430, 805)    # window px (x0, y0, x1, y1) around the level's blue box
-LV_DIR = UI / "level"             # learned pictures of each level number: <level>.png
-
-
-def level_mask(frame):
-    """The white strokes inside the level's blue box (a 0/1 array cut to the box), or None."""
-    x0, y0, x1, y1 = LV_AREA
-    reg = frame[y0:y1, x0:x1].astype(int)
-    b, g, r = reg[..., 0], reg[..., 1], reg[..., 2]
-    blue = (b > 200) & (r < 80) & (g > 80) & (g < 190)
-    ys, xs = np.where(blue)
-    if len(xs) < 20:
-        return None
-    box = reg[ys.min():ys.max() + 1, xs.min():xs.max() + 1]
-    return (box.min(2) > 190).astype(np.uint8)
-
-
 class Level:
-    """Reads the level from the status bar. This client's level digits aren't the ones in
-    UI.wz, so each number is learned from the screen: a picture never seen before means the
-    level went up by one since the last one known (levels only go up). Pictures are kept in
-    templates/ui/level/<n>.png; the first one ("2") was saved by hand."""
+    """The level on the status bar, and its level-ups in the log. Hidden for a moment: the last one."""
 
     def __init__(self, log=print):
-        self.log = log
-        self.known = {}
-        LV_DIR.mkdir(parents=True, exist_ok=True)
-        for f in LV_DIR.glob("*.png"):
-            self.known[int(f.stem)] = (cv2.imread(str(f), cv2.IMREAD_GRAYSCALE) > 127).astype(np.uint8)
-        self.last = None
-
-    def _match(self, m):
-        for lv, k in self.known.items():
-            if k.shape == m.shape and np.count_nonzero(k != m) <= 2:
-                return lv
-        return None
+        self.log, self.last = log, None
 
     def read(self, frame):
-        m = level_mask(frame)
-        if m is None:
-            return self.last
-        lv = self._match(m)
-        if lv is None and self.known:
-            # a picture never seen: the number after the last one (levels only go up). Only
-            # once it's the same on 3 reads in a row - a level-up effect or the mouse over the
-            # box passes, a real new number stays. (This used to run only on a fresh start, so
-            # a level-up mid-run was never learned and read as "unknown".)
-            p = getattr(self, "_pending", None)
-            if p is not None and p[0].shape == m.shape and np.count_nonzero(p[0] != m) <= 2:
-                self._pending = (m, p[1] + 1)
-            else:
-                self._pending = (m, 1)
-            if self._pending[1] < 3:
-                return self.last
-            self._pending = None
-            base = self.last if self.last is not None else max(self.known)
-            lv = base + 1
-            if self.last is None:
-                self.log(f"[get21] the level on the status bar is new to me - guessing it's {lv}")
-            self.known[lv] = m
-            cv2.imwrite(str(LV_DIR / f"{lv}.png"), m * 255)
-            self.log(f"[get21] level {lv} (a new number on the status bar - learned it)")
+        lv = character.read_level(frame)
         if lv is not None:
             if self.last is not None and lv > self.last:
                 self.log(f"[get21] level up: {lv}")
             self.last = lv
-        return lv
+        return self.last
 
 
 # ---- one run of the stages ------------------------------------------------------------------
@@ -990,27 +927,9 @@ TRAVEL_REST_AT = 0.45   # travelling with less HP than this: stop and rest first
 _char = {"name": None, "set": False}
 
 
-def known_name(name):
-    """A status-bar read matched to a character already seen (templates/nametag_<name>.png):
-    the read drops a letter now and then - "SnailFan" came out "SnalFan", and with no name tag
-    for that the position tracker fell back to the minimap dot and walked back and forth past
-    every portal. No close match: the read as it is."""
-    import difflib
-    if not name:
-        return name
-    known = [q.stem[len("nametag_"):] for q in (ROOT / "templates").glob("nametag_*.png")]
-    if name in known:
-        return name
-    best = max(known, key=lambda k: difflib.SequenceMatcher(None, k.lower(), name.lower()).ratio(),
-               default=None)
-    if best and difflib.SequenceMatcher(None, best.lower(), name.lower()).ratio() >= 0.8:
-        return best
-    return name
-
-
 def set_character(name):
     """The character the stages are for (None: unknown - no saved stage is used)."""
-    name = known_name(name)
+    name = character.known_name(name)
     _char["name"], _char["set"] = name or None, True
     if name and (ROOT / "templates" / f"nametag_{name}.png").exists():
         try:                                    # (the app's stage list shows this one's)
@@ -1100,65 +1019,13 @@ def check_dead(run, frame=None):
     time.sleep(3.0)                                   # the town loading in
     raise Died()
 
-# -- ability points: all into STR --
-STAT_KEY = "s"           # opens / closes the Character Stat window
-STR_PLUS = (122, 0)      # the STR row's +1 button, from the middle of its "STR" label
-STR_VALUE = (28, -7, 110, 8)   # the STR number's box, from the same place (x0, y0, x1, y1)
-AP_VALUE = (56, 76, 86, 92)    # the ABILITY POINT number's box, from the same place
-
-
-def add_str(run, max_clicks=60):
-    """Open the stat window (S), click STR's +1 until the number stops going up (no points
-    left), close it. The double-arrow button next to it is left alone (it may ask how many).
-    Returns how many points went in."""
-    c, log = run.c, run.log
-    c.release_all()
-    f = c.vision.frame()
-    opened = ui_find(f, "stat_title", 0.8) is None
-    if opened:
-        c.tap(STAT_KEY)
-        time.sleep(0.5)
-        f = c.vision.frame()
-    lab = ui_find(f, "stat_str", 0.8)
-    if lab is None:
-        log("[get21] can't find STR in the stat window - no points added")
-        if opened and ui_find(f, "stat_title", 0.8) is not None:
-            c.tap(STAT_KEY)
-        return 0
-    sys.path.insert(0, str(ROOT / "tools"))
-    from mouse import Mouse
-    mouse = Mouse(vision=c.vision, focus_window=False)
-    bx, by = lab[0] + STR_PLUS[0], lab[1] + STR_PLUS[1]
-    x0, y0, x1, y1 = (lab[0] + STR_VALUE[0], lab[1] + STR_VALUE[1],
-                      lab[0] + STR_VALUE[2], lab[1] + STR_VALUE[3])
-
-    a0, b0, a1, b1 = (lab[0] + AP_VALUE[0], lab[1] + AP_VALUE[1],
-                      lab[0] + AP_VALUE[2], lab[1] + AP_VALUE[3])
-
-    def boxes(frame):
-        return (frame[y0:y1, x0:x1].astype(np.int16), frame[b0:b1, a0:a1].astype(np.int16))
-
-    # (clicks 0.25 s apart: some were taken as double-clicks and did nothing - 3 of 15 went
-    # in and it stopped. Now slower, and it stops only when 3 clicks in a row change
-    # neither STR nor the points left)
-    added, same = 0, 0
-    before = boxes(f)
-    for _ in range(max_clicks):
-        mouse.click(bx, by, jitter=1)
-        time.sleep(0.45)
-        now = boxes(c.vision.frame())
-        if any(np.abs(n - b).max() > 40 for n, b in zip(now, before)):
-            added, same, before = added + 1, 0, now
-        else:
-            same += 1
-            if same >= 3:
-                break
-    mouse.move_to(bx + 200, by - 250)                # (the cursor off the window)
-    if ui_find(c.vision.frame(), "stat_title", 0.8) is not None:
-        c.tap(STAT_KEY)
-        time.sleep(0.3)
-    log(f"[get21] put {added} ability point(s) into STR")
-    return added
+# -- ability points --
+def add_points(run):
+    """A level-up: the new points go where the profile's Character page says (all into STR if
+    nothing was set there)."""
+    frame = run.c.vision.frame()
+    abilities.spend(run.c, abilities.plan_of(profile_settings()), run.log,
+                    level=character.read_level(frame), who=current_character())
 
 
 class Run:
@@ -1572,7 +1439,6 @@ def rest_at():
 REST_TO = 0.9       # ... until HP is back to this
 REST_MAX = 240      # s: give up healing in town after this
 DRINK_AT = 0.5      # with a potion key (--potion=KEY): drink below this much HP
-POT_QUIT = 0.2      # travelling with HP potions set: below this, walk past monsters
 CHAIR_STAGE = 9     # Pio's crates: from here on the character has a chair
 
 
@@ -1631,12 +1497,12 @@ def train_to(level):
         seen, run.level = [now], now
 
         def done():
-            # every level up: all the new ability points into STR (the hunt asks this every
+            # every level up: the new ability points (the hunt asks this every
             # few seconds, between fights)
             got = lv.read(run.c.vision.frame())
             if got is not None and got > seen[0]:
                 seen[0] = run.level = got
-                add_str(run)
+                add_points(run)
             return (got or 0) >= level
 
         if now < level:
@@ -1972,7 +1838,7 @@ def split_road_back(run, mid):
         got = lv.read(run.c.vision.frame())
         if got is not None and got > seen[0]:
             seen[0] = got
-            add_str(run)
+            add_points(run)
         m = mai_counts(run)
         if m and m != last[1]:
             last[1] = m
@@ -2228,7 +2094,7 @@ def mai_final(run, mid):
         v = lv.read(run.c.vision.frame())
         if v is not None and v > seen[0]:
             seen[0] = v
-            add_str(run)
+            add_points(run)
         return seen[0] >= STOP_LEVEL
 
     last = [None]
@@ -2915,7 +2781,7 @@ GARDEN_LEVEL = 21
 
 def mushroom_garden(run, mid):
     """Travel to Mushroom Garden and hunt there until level 21 with the app profile's
-    settings (PROFILE_NAME): potions, skill key, and what to hit (Monsters tab) - set up as
+    settings (PROFILE_NAME): potions, skill key, and what to hit (Training > Monsters) - set up as
     HP End < 50%, MP Page Down < 10%, skill C on Orange Mushrooms, plain attack on the rest."""
     apply_profile(run)
     if not go(run, mid, MUSHROOM_GARDEN):
@@ -3214,7 +3080,7 @@ def run(c=None, log=print, stop_event=None, jump=None, potion=None):
     chat = ChatGuard(c, log)
     from controller import Stopped
     try:
-        ok = _run(c, log, stop_event, jump, potion)
+        ok = _run(c, log, stop_event)
     except Stopped:
         ok = False
         if not flagged:
@@ -3232,7 +3098,7 @@ def run(c=None, log=print, stop_event=None, jump=None, potion=None):
     return ok
 
 
-def _run(c, log, stop_event, jump, potion):
+def _run(c, log, stop_event):
     from controller import NotFocused
     _install_explorer()                  # (travel.py's planners in this process learn too)
     c.keys.setdefault("npc", "n")

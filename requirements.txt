@@ -6,3 +6,4 @@ rapidocr-onnxruntime
 interception-python
 pillow
 requests
+customtkinter>=6.0.0

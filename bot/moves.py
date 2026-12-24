@@ -70,7 +70,7 @@ LEAP_LEAD_S = 0.10    # s ahead the position is predicted when timing the take-o
 EDGE_GUARD = 0.9      # minimap px before the floor's end the run-up jumps at the latest
 
 
-def leap(c, name, direction, x, scale, bounds=None, record=False, grab=False):
+def leap(c, name, direction, x, scale, bounds=None, grab=False):
     """Do one jump variant so the take-off is at minimap x. Returns (p0, path) where path is
     [(t, x, y)] dot samples from take-off until landing (or None if it couldn't start)."""
     runup_px, hold = VARIANTS[name]

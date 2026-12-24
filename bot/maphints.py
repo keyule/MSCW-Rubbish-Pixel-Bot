@@ -1,7 +1,7 @@
-"""What the app's Map tab shows and writes: the bot's current map (logs/live.json), its
+"""What the app's Learned map page shows and writes: the bot's current map (logs/live.json), its
 learned platforms and moves, and your corrections. Corrections go to layouts/<map>_hints.json;
 a running bot applies them within a couple of seconds (a stopped bot when it next starts on
-that map). (This used to be a small web page, ui.py - the Map tab replaced it.)
+that map).
 """
 import json
 import time

@@ -23,6 +23,19 @@ def window_rect(hwnd):
     return r.left, r.top, r.right, r.bottom
 
 
+def uncovered(hwnd):
+    """False if another window lies over the parts that say who is playing and where (the
+    minimap, the status bar): a picture of the screen would show that window instead."""
+    if user32.IsIconic(hwnd):
+        return False
+    l, t, r, b = window_rect(hwnd)
+    user32.WindowFromPoint.argtypes = [wintypes.POINT]
+    user32.WindowFromPoint.restype = user32.GetAncestor.restype = wintypes.HWND
+    user32.GetAncestor.argtypes = [wintypes.HWND, wintypes.UINT]
+    spots = ((l + 60, t + 50), (l + 200, t + 120), ((l + r) // 2, b - 25), (l + (r - l) * 2 // 5, b - 25))
+    return all(user32.GetAncestor(user32.WindowFromPoint(wintypes.POINT(x, y)), 2) == hwnd for x, y in spots)
+
+
 def is_foreground(hwnd):
     return user32.GetForegroundWindow() == hwnd
 
@@ -331,7 +344,6 @@ class Vision:
         dot = tr.latest[2] if tr.latest else None
         now = time.time()
         if dot is not None and abs(y - dot) > 2.0:
-            self.y_last_off = (round(y, 2), dot)
             view = self.view
             # (only where the window scrolls up and down: elsewhere - Kerning City scrolls only
             # sideways - the dot's height is sound and it's the screen height that slipped)
@@ -529,10 +541,16 @@ NAME_BOX = (250, 740, 560, 806)   # x0, y0, x1, y1: job + character name, bottom
 
 def read_character_name(frame):
     """(name, box) of the character from the status bar - the lowest text line there, under
-    the job ("Beginner" / the job name) - or None. box is in window px."""
+    the job - or None. box is in window px."""
+    lines = status_lines(frame)
+    return lines[-1] if lines else None
+
+
+def status_lines(frame):
+    """[(text, box)] at the left of the status bar, top to bottom: the job, the name."""
     ocr = _ocr_reader()
     if ocr is None or frame.shape[0] < NAME_BOX[3]:
-        return None
+        return []
     x0, y0, x1, y1 = NAME_BOX
     res, _ = ocr(np.ascontiguousarray(frame[y0:y1, x0:x1][..., ::-1]))
     lines = []
@@ -544,7 +562,4 @@ def read_character_name(frame):
         if min(xs) > 200:                       # name/job sit at the left of this box
             continue
         lines.append((max(ys), txt, (int(min(xs)) + x0, int(min(ys)) + y0, int(max(xs)) + x0, int(max(ys)) + y0)))
-    if not lines:
-        return None
-    _, name, box = max(lines)
-    return name, box
+    return [(txt, box) for _, txt, box in sorted(lines)]

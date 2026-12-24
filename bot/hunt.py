@@ -18,6 +18,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from capture import exp_fraction, hp_fraction, mp_fraction
+import character
 import mapgraph
 from controller import Controller, NotFocused, Stopped
 from detect import Detection, Detector, YoloDetector, monster_bars
@@ -164,7 +165,7 @@ class Hunter:
         self.mp_potion_key = None     # settings "mp_potion_key" (app.apply_range sets it)
         self.hp_potion_at = HP_POTION_AT   # settings "hp_potion_at" / "mp_potion_at" (sliders)
         self.mp_potion_at = MP_POTION_AT
-        self.timers = []             # settings "timers": [{"name", "key", "every" (s)}] - buffs, pet food
+        self.timers = []             # settings "timers": [{"name", "key", "every" (s)}] - buffs
         self.timer_next = {}         # name -> when it's next due
         self.reach_slack = REACH_SLACK
         self.mp_potion_ready = 0.0
@@ -181,7 +182,10 @@ class Hunter:
         self.held = None
         self.facing = None
         self.target = None          # last attacked monster (screen x, y)
-        self.level = None           # current level, if known; counted up on level-ups
+        self.level = None           # the level on the status bar (note_level)
+        self._lv_read = None
+        self.stat_plan = None       # where ability points go (abilities.plan_of); None: not our job
+        self.points_due = False     # a level-up whose points aren't spent yet
         self.until_level = None     # stop when this level is reached
         self.goal_reached = False
         self.trip_aborted = False
@@ -206,7 +210,7 @@ class Hunter:
                                         stop=lambda: None)
 
     def use_settings(self, s):
-        """Attack range, potions and the Monsters tab's rules from the app's settings (app.py,
+        """Attack range, potions and the monster rules from the app's settings (app.py,
         and travel.py for the fights on the way)."""
         self.mob_rules = dict(s.get("mob_rules") or {})
         self.mp_potion_key = s.get("mp_potion_key") or None
@@ -222,7 +226,7 @@ class Hunter:
             r = weapon_reach.reach(kind)
             if r:
                 self.reach = r
-                self.attack_range = r["far"] + 18     # centre distance to a typical (snail-sized) monster
+                self.attack_range = weapon_reach.distance(kind)
                 return f"attack reach from the game data ({kind}): a swing hits a monster whose edge is " \
                        f"within {r['far']} px"
             rng = ATTACK_RANGE
@@ -277,6 +281,26 @@ class Hunter:
     def to_minimap_x(self, screen_x, player_screen_x, player_mm_x):
         return player_mm_x + (screen_x - player_screen_x) / self.n.scale
 
+    def note_level(self, frame):
+        """The level on the status bar (believed once two reads agree): points to spend after a
+        level-up, and the "Stop at level" goal."""
+        lv = character.read_level(frame)
+        same, self._lv_read = lv is not None and lv == self._lv_read, lv
+        if not same or lv == self.level:
+            return
+        before, self.level = self.level, lv
+        if before is None:
+            print(f"level {lv}")
+            if self.until_level and lv >= self.until_level:
+                print(f"already past the goal of level {self.until_level} - no level to stop at")
+                self.until_level = None
+        elif lv > before:
+            print(f"now level {lv}")
+            self.points_due = True
+            if self.until_level and lv >= self.until_level:
+                print(f"reached level {lv} - finishing up")
+                self.goal_reached = True
+
     def check_kill(self, exp, mm):
         """A kill is confirmed by the EXP bar going up (or wrapping on level-up)."""
         L = self.loot
@@ -309,11 +333,7 @@ class Hunter:
             self.exp_gained += exp - self.last_exp
         self.last_exp = exp
         if levelled:
-            self.level = self.level + 1 if self.level else None
-            print(f"*** LEVEL UP{f' - now level {self.level}' if self.level else ''} ***")
-            if self.level and self.until_level and self.level >= self.until_level:
-                print(f"reached level {self.level} - finishing up")
-                self.goal_reached = True
+            print("*** LEVEL UP ***")
         if not gained:
             return
         if new > 1:                                   # the others died alongside the target
@@ -1102,7 +1122,7 @@ class Hunter:
             print(f"  (floor visits not reset: {e})")
         return True
 
-    def sit(self, frame=None, p=None):
+    def sit(self):
         """Sit on the chair (keys.chair, if set) - HP comes back faster sitting. The game won't
         let you sit for SIT_AFTER_HIT s after taking damage, so wait that long since the last
         hit, press it, and check the chair is really under us; if not, try again later."""
@@ -1310,14 +1330,12 @@ class Hunter:
         return True
 
     def mob_rule(self, name):
-        """The Monsters tab's choice for this monster: "skill" (default), "attack" or "skip"."""
+        """The choice under Training > Monsters for this monster: "skill" (default), "attack" or "skip"."""
         return self.mob_rules.get(mob_key(name), "skill")
 
     def attack_with(self, name):
         """Plain attack or skill for this monster (settings "mob_rules")."""
         self.c.attack_mode = "attack" if self.mob_rule(name) == "attack" else None
-
-    WALK_LOOK_ITEM = 260   # screen px: a drop on our level this close stops an explore walk
 
     def hit_above(self, mobs, level, t, px, feet, mm, now):
         """A monster a little above us (up a slope, on a step or the ledge next to us) and in
@@ -1435,7 +1453,7 @@ class Hunter:
         return found
 
     def buff_step(self):
-        """Timed keys (Settings: buffs, pet food): each one every so many seconds, between
+        """Timed keys (Settings: buffs): each one every so many seconds, between
         swings - one per tick, so two due together don't cancel each other's cast."""
         now = time.time()
         if not self.timers or not self.c.can_swing():
@@ -1444,14 +1462,11 @@ class Hunter:
             if now < self.timer_next.get(t["name"], 0.0):
                 continue
             self.c.tap(t["key"])
-            pet = t["name"].lower().startswith("pet")
-            # a buff is a cast (no swing over its animation); feeding the pet is an item use
-            self.c.swing_ready = now + (0.3 if pet else 0.8)
+            self.c.swing_ready = now + 0.8        # (a cast: no swing over its animation)
             # a bit random (150 s -> 140-160 s): the exact same gap every time is easy to spot
             jit = max(2.0, t["every"] * 0.067)
             self.timer_next[t["name"]] = now + max(1.0, t["every"] + random.uniform(-jit, jit))
-            stat = "pet_feeds" if pet else "buffs"
-            self.stats[stat] = self.stats.get(stat, 0) + 1
+            self.stats["buffs"] = self.stats.get("buffs", 0) + 1
             said = self.__dict__.setdefault("_timer_said", set())
             if t["name"] not in said:
                 said.add(t["name"])

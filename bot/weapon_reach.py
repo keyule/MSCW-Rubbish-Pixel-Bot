@@ -18,6 +18,7 @@ DATA = ROOT.parent / "Data"
 # never over-estimated whichever sword it is)
 PROFILE_WEAPON = {"swordsman": "swordOS", "warrior": "swordOS", "beginner": "swordOS"}
 MARGIN = 6            # px kept back from the exact edge (the detector's boxes wobble a few px)
+HALF_BODY = 18        # px from a snail-sized monster's edge to its middle
 
 
 @lru_cache(maxsize=None)
@@ -52,6 +53,12 @@ def reach(kind):
     return {"far": min(-lt[0] for _, lt, _ in swings) - MARGIN,
             "near": max(-rb[0] for _, _, rb in swings),
             "up": min(-lt[1] for _, lt, _ in swings)}
+
+
+def distance(kind):
+    """Screen px between our middle and a snail-sized monster's at which every swing hits, or None."""
+    r = reach(kind)
+    return r["far"] + HALF_BODY if r else None
 
 
 def weapon_for(setting, profile):

@@ -339,7 +339,8 @@
    "tries": 0,
    "source": "wz",
    "wz": true,
-   "mob_seen": 9
+   "mob_seen": 9,
+   "yield_k": 1.0
   },
   {
    "id": 10152,

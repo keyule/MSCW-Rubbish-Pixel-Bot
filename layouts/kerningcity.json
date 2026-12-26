@@ -262,9 +262,9 @@
    "rope_bottom": 74.7,
    "dead": false,
    "tries": 0,
-   "jg_ok": 4,
-   "jg_miss": 0,
-   "x_caught": 237.76
+   "jg_ok": 5,
+   "jg_miss": 1,
+   "x_caught": 236.62
   },
   {
    "seen": false,

@@ -17,7 +17,7 @@
    "rope_bottom": 97.6,
    "dead": false,
    "tries": 0,
-   "det_missed": 22
+   "det_missed": 27
   },
   {
    "seen": false,
@@ -34,7 +34,7 @@
    "rope_bottom": 66.9,
    "dead": false,
    "tries": 0,
-   "det_missed": 24
+   "det_missed": 44
   },
   {
    "seen": false,
@@ -51,7 +51,7 @@
    "rope_bottom": 97.6,
    "dead": false,
    "tries": 0,
-   "det_missed": 102
+   "det_missed": 161
   },
   {
    "seen": false,
@@ -68,7 +68,7 @@
    "rope_bottom": 97.6,
    "dead": false,
    "tries": 0,
-   "det_missed": 87
+   "det_missed": 143
   },
   {
    "seen": false,
@@ -85,10 +85,10 @@
    "rope_bottom": 97.6,
    "dead": false,
    "tries": 0,
-   "jg_ok": 40,
+   "jg_ok": 51,
    "jg_miss": 0,
-   "x_caught": 97.62,
-   "det_missed": 103
+   "x_caught": 97.45,
+   "det_missed": 164
   },
   {
    "seen": false,
@@ -105,7 +105,7 @@
    "rope_bottom": 91.3,
    "dead": false,
    "tries": 0,
-   "det_missed": 97
+   "det_missed": 156
   },
   {
    "seen": false,
@@ -156,10 +156,10 @@
    "rope_bottom": 106.6,
    "dead": false,
    "tries": 0,
-   "jg_ok": 42,
+   "jg_ok": 43,
    "jg_miss": 0,
    "x_caught": 167.22,
-   "det_missed": 57
+   "det_missed": 84
   },
   {
    "seen": false,
@@ -195,10 +195,10 @@
    "rope_bottom": 42.8,
    "dead": false,
    "tries": 0,
-   "jg_ok": 32,
+   "jg_ok": 42,
    "jg_miss": 0,
-   "x_caught": 129.56,
-   "det_missed": 176
+   "x_caught": 129.32,
+   "det_missed": 292
   },
   {
    "seen": false,
@@ -215,10 +215,10 @@
    "rope_bottom": 53.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 32,
+   "jg_ok": 42,
    "jg_miss": 0,
-   "x_caught": 126.07,
-   "det_missed": 197
+   "x_caught": 126.02,
+   "det_missed": 325
   },
   {
    "seen": false,
@@ -235,10 +235,10 @@
    "rope_bottom": 31.6,
    "dead": false,
    "tries": 0,
-   "jg_ok": 30,
+   "jg_ok": 40,
    "jg_miss": 0,
-   "x_caught": 127.36,
-   "det_missed": 125
+   "x_caught": 127.8,
+   "det_missed": 227
   }
  ],
  "dead_ends": [],
@@ -247,6 +247,6 @@
   245,
   128
  ],
- "map_dx": 1.02,
- "map_dx_n": 148
+ "map_dx": 1.22,
+ "map_dx_n": 185
 }

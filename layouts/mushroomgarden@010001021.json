@@ -1,5 +1,5 @@
 {
- "scale": 15.9,
+ "scale": 16.0,
  "dot_offset": 6.75,
  "climbables": [
   {
@@ -17,9 +17,13 @@
    "rope_bottom": 46.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 22,
-   "jg_miss": 2,
-   "x_caught": 4.46
+   "jg_ok": 37,
+   "jg_miss": 0,
+   "x_caught": 14.71,
+   "det_missed": 119,
+   "climbed": 10,
+   "missed": 0,
+   "miss_t": 1798284817
   },
   {
    "seen": false,
@@ -51,7 +55,9 @@
    "rope_top": 21.1,
    "rope_bottom": 53.3,
    "dead": true,
-   "note": "game data: ends in mid-air at the top"
+   "note": "game data: ends in mid-air at the top",
+   "jg_ok": 1,
+   "jg_miss": 0
   },
   {
    "seen": false,
@@ -67,7 +73,13 @@
    "rope_top": 15.9,
    "rope_bottom": 52.4,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "det_missed": 201,
+   "climbed": 17,
+   "missed": 0,
+   "jg_ok": 16,
+   "jg_miss": 0,
+   "x_caught": 106.48
   },
   {
    "seen": false,
@@ -83,7 +95,10 @@
    "rope_top": 15.9,
    "rope_bottom": 50.9,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "det_missed": 226,
+   "missed": 0,
+   "miss_t": 1798245800
   }
  ],
  "dead_ends": [],
@@ -92,6 +107,6 @@
   155,
   75
  ],
- "map_dx": 1.02,
- "map_dx_n": 3
+ "map_dx": 1.2,
+ "map_dx_n": 32
 }

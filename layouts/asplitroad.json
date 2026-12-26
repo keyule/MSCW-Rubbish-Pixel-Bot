@@ -17,10 +17,10 @@
    "rope_bottom": 33.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 33,
+   "jg_ok": 46,
    "jg_miss": 0,
-   "x_caught": 132.24,
-   "det_missed": 15
+   "x_caught": 132.07,
+   "det_missed": 171
   },
   {
    "seen": false,
@@ -37,10 +37,10 @@
    "rope_bottom": 48.9,
    "dead": false,
    "tries": 0,
-   "jg_ok": 60,
+   "jg_ok": 73,
    "jg_miss": 0,
-   "x_caught": 125.9,
-   "det_missed": 10
+   "x_caught": 125.13,
+   "det_missed": 108
   },
   {
    "seen": false,
@@ -57,10 +57,10 @@
    "rope_bottom": 41.4,
    "dead": false,
    "tries": 0,
-   "jg_ok": 30,
+   "jg_ok": 46,
    "jg_miss": 0,
-   "x_caught": 43.19,
-   "det_missed": 12
+   "x_caught": 43.33,
+   "det_missed": 121
   },
   {
    "seen": false,
@@ -77,7 +77,7 @@
    "rope_bottom": 48.9,
    "dead": false,
    "tries": 0,
-   "det_missed": 14
+   "det_missed": 143
   },
   {
    "seen": false,
@@ -94,10 +94,10 @@
    "rope_bottom": 46.7,
    "dead": false,
    "tries": 0,
-   "jg_ok": 33,
+   "jg_ok": 49,
    "jg_miss": 0,
-   "x_caught": 169.23,
-   "det_missed": 5
+   "x_caught": 170.39,
+   "det_missed": 155
   },
   {
    "seen": false,
@@ -114,7 +114,7 @@
    "rope_bottom": 46.4,
    "dead": false,
    "tries": 0,
-   "det_missed": 4
+   "det_missed": 151
   },
   {
    "seen": false,
@@ -133,7 +133,7 @@
    "tries": 0,
    "jg_ok": 1,
    "jg_miss": 0,
-   "det_missed": 4
+   "det_missed": 141
   },
   {
    "seen": false,
@@ -150,10 +150,10 @@
    "rope_bottom": 35.1,
    "dead": false,
    "tries": 0,
-   "jg_ok": 7,
-   "jg_miss": 16,
-   "x_caught": 168.37,
-   "det_missed": 16
+   "jg_ok": 8,
+   "jg_miss": 10,
+   "x_caught": 168.25,
+   "det_missed": 251
   }
  ],
  "dead_ends": [],
@@ -162,6 +162,6 @@
   239,
   68
  ],
- "map_dx": 1.19,
- "map_dx_n": 100
+ "map_dx": 0.72,
+ "map_dx_n": 143
 }

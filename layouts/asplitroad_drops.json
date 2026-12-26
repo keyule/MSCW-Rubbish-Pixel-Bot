@@ -1,5 +1,11 @@
 {
  "Mushroom Spore": 4000003,
  "Red Snail Shell": 4000004,
- "Blue Snail Shell": 4000002
+ "Blue Snail Shell": 4000002,
+ "Red Potion": 2000000,
+ "Iron Ore": 4010001,
+ "Razor": 1332000,
+ "Mithril ore": 4010002,
+ "Arrows for Bows": 2060000,
+ "Snail Shell": 4000001
 }

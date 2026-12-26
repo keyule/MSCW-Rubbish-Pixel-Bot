@@ -1,5 +1,5 @@
 {
- "scale": 15.9,
+ "scale": 16.0,
  "dot_offset": null,
  "climbables": [
   {
@@ -32,7 +32,10 @@
    "rope_top": 36.5,
    "rope_bottom": 47.4,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "climbed": 57,
+   "missed": 0,
+   "miss_t": 1798301464
   },
   {
    "seen": false,
@@ -49,9 +52,11 @@
    "rope_bottom": 47.4,
    "dead": false,
    "tries": 0,
-   "jg_ok": 57,
+   "jg_ok": 125,
    "jg_miss": 0,
-   "x_caught": 146.43
+   "x_caught": 146.35,
+   "climbed": 5,
+   "missed": 0
   },
   {
    "seen": false,
@@ -68,9 +73,11 @@
    "rope_bottom": 64.0,
    "dead": false,
    "tries": 0,
-   "jg_ok": 53,
-   "jg_miss": 0,
-   "x_caught": 134.25
+   "jg_ok": 85,
+   "jg_miss": 2,
+   "x_caught": 131.09,
+   "climbed": 1,
+   "missed": 0
   }
  ],
  "dead_ends": [],
@@ -79,6 +86,6 @@
   239,
   89
  ],
- "map_dx": 1.33,
- "map_dx_n": 75
+ "map_dx": 0.9,
+ "map_dx_n": 149
 }

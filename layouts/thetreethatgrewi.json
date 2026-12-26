@@ -17,7 +17,10 @@
    "rope_bottom": 76.1,
    "dead": false,
    "tries": 0,
-   "det_missed": 15
+   "det_missed": 15,
+   "jg_ok": 64,
+   "jg_miss": 0,
+   "x_caught": 81.76
   },
   {
    "seen": false,
@@ -34,8 +37,9 @@
    "rope_bottom": 51.7,
    "dead": false,
    "tries": 0,
-   "jg_ok": 2,
-   "jg_miss": 0
+   "jg_ok": 42,
+   "jg_miss": 0,
+   "x_caught": 82.26
   },
   {
    "seen": false,
@@ -51,7 +55,32 @@
    "rope_top": 16.7,
    "rope_bottom": 25.6,
    "dead": false,
-   "tries": 0
+   "tries": 0,
+   "jg_ok": 3,
+   "jg_miss": 0,
+   "x_caught": 81.96
+  },
+  {
+   "x": 52.8,
+   "bottom": 85.5,
+   "top": 60.5,
+   "reach": 0.0,
+   "seen": false,
+   "top_known": true,
+   "verified": true,
+   "dead": true,
+   "note": "not in the game data"
+  },
+  {
+   "x": 51.4,
+   "bottom": 92.6,
+   "top": 67.6,
+   "reach": 0.0,
+   "seen": false,
+   "top_known": true,
+   "verified": true,
+   "dead": true,
+   "note": "not in the game data"
   }
  ],
  "dead_ends": [],
@@ -60,6 +89,6 @@
   163,
   119
  ],
- "map_dx": 0.0,
- "map_dx_n": 0
+ "map_dx": 0.69,
+ "map_dx_n": 95
 }

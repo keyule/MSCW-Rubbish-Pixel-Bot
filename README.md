@@ -82,8 +82,8 @@ map data. Wait until it says *Setup done*. (Run it again after a big game patch.
 
 ### 6. Start the bot
 
-1. Start MapleStory, log in, and go to the map you want to hunt. Keep the game window at its
-   normal size, not minimised and not covered by other windows.
+1. Start MapleStory, log in, and go to the map you want to hunt. In the game's options
+   choose **1366x768**, windowed - the bot only works at that size. Don't minimise the window or cover it.
 2. Double-click **`start.bat`**. The *Mesos Watch* window opens.
 3. On the **Settings** page click each key and press the one the game uses: attack, pick up,
    jump, potions, buffs. On the **Character** page: your skill keys. Everything saves itself.
@@ -208,7 +208,8 @@ window closes.
 ### When something goes wrong
 
 - *"can't see the character"*: something covers the name tag, or the window is not the size
-  the bot was tuned on (1382x806 client).
+  the bot was made for: choose **1366x768** in the game's options, windowed (1382x806 with its frame).
+  At any other size, 1280x720 too, it looks for the HP bar and your name in the wrong places.
 - It doesn't press keys: the Interception driver isn't installed, or you didn't restart.
 - It walks into walls or misses jumps on a new map: let it run a while, it learns which moves
   work; or fix it under Advanced > Learned map.

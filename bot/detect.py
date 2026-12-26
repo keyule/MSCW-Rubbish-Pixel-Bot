@@ -3,10 +3,10 @@
 Templates: templates/mobs/<mob>.png + <mob>_mask.png (white = sprite pixels),
 and templates/nametag.png (the player's name-tag text). Mobs are matched facing both ways.
 """
+import dataclasses
+import time
 from dataclasses import dataclass
 from pathlib import Path
-
-import dataclasses
 
 import cv2
 import numpy as np
@@ -86,8 +86,33 @@ class Detector:
         names = mobs or sorted(p.stem for p in MOBS.glob("*.png") if not p.stem.endswith("_mask"))
         self.mobs = [MobTemplate(n) for n in names]
         self.threshold = threshold
-        tag = _load_rgb(TEMPLATES / "nametag.png")
-        self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
+        # (private, so not in a fresh download: there it's cut off the screen by use_character)
+        general = TEMPLATES / "nametag.png"
+        self.tag = self._tag_mask(general) if general.exists() else None
+
+    @staticmethod
+    def _tag_mask(path):
+        return ((_load_rgb(path).min(axis=2) > 225) * 255).astype(np.uint8)
+
+    def wait_for_character(self, vision, tries=8, pause=1.0, log=print):
+        """use_character, again for a while if it's the first time on this PC and the name can't be read. Without
+        any name tag the bot could never find itself: it says so instead."""
+        said = set()
+        once = lambda text: None if text in said else (said.add(text), log(text))
+        for i in range(tries):
+            frame = vision.frame()
+            who = self.use_character(frame, log=once)
+            if self.tag is not None:
+                return who
+            if i + 1 < tries:
+                time.sleep(pause)
+        h, w = frame.shape[:2]
+        size = "" if abs(w - 1382) <= 4 and abs(h - 806) <= 4 else (
+            f" The game window is the wrong size ({w}x{h} with its frame, it should be 1382x806): choose "
+            "1366x768 in the game's own options.")
+        raise RuntimeError("can't read your character's name at the bottom left of the game, so the bot can't find you on "
+                           "the screen. Log in with the character, close whatever covers that corner, and start again."
+                           + size)
 
     character = None         # who use_character found (a new map's loop needn't ask again)
 
@@ -108,11 +133,11 @@ class Detector:
             if not prev or not path.exists():
                 tags = sorted(TEMPLATES.glob("nametag_*.png"), key=lambda q: q.stat().st_mtime)
                 if not tags:
-                    log("character: can't read the name on the status bar - using templates/nametag.png")
+                    log("character: can't read the name on the status bar"
+                        + (" - using templates/nametag.png" if self.tag is not None else " yet"))
                     return None
                 path, prev = tags[-1], tags[-1].stem[len("nametag_"):]
-            tag = _load_rgb(path)
-            self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
+            self.tag = self._tag_mask(path)
             self._last_player, self.character = None, prev
             log(f"character: can't read the name on the status bar - using the last one, {prev}")
             return prev
@@ -132,13 +157,13 @@ class Detector:
             reg = frame[max(0, y0 - 2):y1 + 3, max(0, x0 - 2):x1 + 3]
             ys, xs = np.nonzero(reg.min(axis=2) > 225)
             if len(xs) < 20:
-                log(f"character {name}: couldn't cut its name tag - using templates/nametag.png")
+                log(f"character {name}: couldn't cut its name tag"
+                    + (" - using templates/nametag.png" if self.tag is not None else " yet"))
                 return name
             cv2.imwrite(str(path), cv2.cvtColor(np.ascontiguousarray(
                 reg[ys.min():ys.max() + 1, xs.min():xs.max() + 1]), cv2.COLOR_RGB2BGR))
             log(f"character {name}: new - saved its name tag as {path.name}")
-        tag = _load_rgb(path)
-        self.tag = ((tag.min(axis=2) > 225) * 255).astype(np.uint8)
+        self.tag = self._tag_mask(path)
         self._last_player = None
         log(f"character: {name}")
         self.character = name
@@ -192,6 +217,8 @@ class Detector:
         return found
 
     def _player_full(self, frame, offset=(0, 0)):
+        if self.tag is None:
+            return None
         if offset == (0, 0):
             frame = self._hide_ui(frame)
         else:

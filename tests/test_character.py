@@ -1,6 +1,9 @@
 """Reading who is playing, and putting ability points where the Character page says."""
+import shutil
+import tempfile
 import types
 import unittest
+from pathlib import Path
 
 import cv2
 import numpy as np
@@ -8,6 +11,7 @@ import numpy as np
 import fake
 from fake import GameTest
 
+import capture                                                             # noqa: E402
 import abilities                                                           # noqa: E402
 import character                                                           # noqa: E402
 
@@ -43,6 +47,48 @@ class Level(unittest.TestCase):
     def test_hidden_is_unknown_not_a_guess(self):
         self.assertIsNone(character.read_level(np.zeros((807, 1382, 3), np.uint8)))
         self.assertIsNone(character.read_level(np.zeros((100, 100, 3), np.uint8)))
+
+
+class FreshDownload(GameTest):
+    """The name pictures are private: a new PC has none (12-27: it crashed on Start there)."""
+
+    def setUp(self):
+        super().setUp()
+        import detect
+        self.dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.patch(detect, "TEMPLATES", self.dir)
+        self.patch(detect, "time", fake.sim.CLOCK)
+        self.d = detect.Detector(mobs=[])
+        self.frame = np.zeros((806, 1382, 3), np.uint8)
+        tag = np.zeros((10, 42), np.uint8)
+        for i, letter in enumerate("NewOne"):
+            cv2.putText(tag, letter, (i * 7, 9), cv2.FONT_HERSHEY_PLAIN, 0.7, 255)
+        tag = (tag > 60) * np.uint8(255)
+        self.box = (300, 780, 341, 789)
+        self.frame[780:790, 300:342] = tag[..., None]
+        self.frame[400:410, 600:642] = tag[..., None]          # (the same above the character)
+        self.reads = []
+        self.patch(capture, "read_character_name", lambda f: self.reads.pop(0) if self.reads else None)
+        self.vision = types.SimpleNamespace(frame=lambda: self.frame)
+
+    def test_no_name_yet(self):
+        self.assertIsNone(self.d.player(self.frame))
+
+    def test_learns_the_name_and_finds_the_character(self):
+        self.reads = [None, None, ("NewOne", self.box)]        # (something over it at first)
+        self.assertEqual(self.d.wait_for_character(self.vision, log=self.lines.append), "NewOne")
+        self.assertTrue((self.dir / "nametag_NewOne.png").exists())
+        self.assertAlmostEqual(self.d.player(self.frame)[0], 621, delta=3)
+        self.assertEqual(len(self.said("can't read the name")), 1)
+
+    def test_says_what_is_wrong(self):
+        with self.assertRaisesRegex(RuntimeError, "can't read your character's name") as e:
+            self.d.wait_for_character(self.vision)
+        self.assertNotIn("1382x806", str(e.exception))
+        self.frame = np.zeros((768, 1366, 3), np.uint8)
+        with self.assertRaisesRegex(RuntimeError, "1366x768.*1382x806"):
+            self.d.wait_for_character(self.vision)
 
 
 class Numbers(unittest.TestCase):

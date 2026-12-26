@@ -418,6 +418,8 @@ class Det:
     def use_character(self, frame, log=None):
         return None
 
+    wait_for_character = use_character
+
     def platforms(self, frame):
         return []
 

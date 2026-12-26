@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 import fake                                                                # noqa: F401
-from fake import get21
+from fake import need_map, get21
 
 import abilities                                                           # noqa: E402
 
@@ -322,6 +322,7 @@ class PickingAJob(Patched):
 
     def start(self, mid, beginner, stage=13, finished=13, job=None):
         """Press Start there: what it did, in order."""
+        need_map("010002000")
         did, now = [], [mid]
         self.addCleanup(get21.use_job, get21.load_job())
         self.patch(get21, "load_job", lambda: job)
@@ -410,6 +411,7 @@ class PickingAJob(Patched):
 
     def test_the_job_itself(self):
         """Stage 14, the walking and talking replaced by notes of what was done."""
+        need_map("010002003")
         did, me = [], {}
         note = lambda what, ok=True, **after: lambda *a, **k: did.append(what) or me.update(after) or ok
         where = {}

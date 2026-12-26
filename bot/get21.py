@@ -1058,7 +1058,7 @@ class Run:
             from detect import YoloDetector
             from hunt import pick_weights
             self._det = YoloDetector(weights=str(pick_weights(ROOT / "runs" / "detect" / "runs", None)))
-            self._det.use_character(self.c.vision.frame(), log=lambda *a: None)
+            self._det.wait_for_character(self.c.vision, log=lambda *a: None)
         return self._det
 
     @property

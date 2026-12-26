@@ -127,7 +127,7 @@ class Hunter:
         else:
             self.d = Detector()
         # whose name tag to follow (a detector passed in knows already)
-        self.character = getattr(detector, "character", None) or self.d.use_character(self.c.vision.frame())
+        self.character = getattr(detector, "character", None) or self.d.wait_for_character(self.c.vision)
         own = (characters or {}).get(self.character or "", {})
         self.own_keys = {k: v for k, v in own.items() if k in ("chair", "skill", "attack")}
         if own:                        # this character's own keys (chair on J for one, N for another...)

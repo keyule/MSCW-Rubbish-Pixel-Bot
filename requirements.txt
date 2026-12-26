@@ -2,7 +2,7 @@ ultralytics
 opencv-python
 numpy
 mss
-rapidocr-onnxruntime
+rapidocr-onnxruntime==1.2.3
 interception-python
 pywin32
 pillow

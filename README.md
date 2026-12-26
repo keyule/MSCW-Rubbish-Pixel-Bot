@@ -31,9 +31,12 @@ Windows only. Takes about 20 minutes the first time.
 
 ### 1. Install Python
 
-1. Go to <https://www.python.org/downloads/> and download the latest Python 3 for Windows.
+1. Go to <https://www.python.org/downloads/release/python-3146/>, scroll down to *Files* and download
+   **Windows installer (64-bit)**. That's Python **3.14**. Don't take the newest one: on Python 3.15
+   the package that reads text on the screen (RapidOCR) can't be installed.
 2. Run the installer. On the first screen **tick "Add python.exe to PATH"**, then click
    *Install Now*.
+3. Already have a newer Python? Leave it, and install 3.14 as well: `setup.bat` and `start.bat` find it.
 
 ### 2. Download the bot
 

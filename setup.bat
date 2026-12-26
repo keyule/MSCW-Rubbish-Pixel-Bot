@@ -1,14 +1,15 @@
 @echo off
 rem One-time setup: installs the Python packages and reads the map data from your game files.
 cd /d "%~dp0"
-where python >nul 2>nul || (echo Python is not installed or not on PATH - see README step 1. & pause & exit /b 1)
+call tools\find_python.bat || (pause & exit /b 1)
+%PY% --version
 echo Installing Python packages (this takes a few minutes the first time)...
-python -m pip install --upgrade pip
-python -m pip install -r requirements.txt || (echo Package install failed - see the message above. & pause & exit /b 1)
+%PY% -m pip install --upgrade pip
+%PY% -m pip install -r requirements.txt || (echo Package install failed - see the message above. & pause & exit /b 1)
 if exist "..\Data\Map" (
     echo Reading map data from ..\Data ...
-    python bot\wzmaps.py export
-    python bot\wz_items.py
+    %PY% bot\wzmaps.py export
+    %PY% bot\wz_items.py
 ) else (
     echo.
     echo No game Data folder found next to this folder - see README step 4.

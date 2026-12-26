@@ -77,7 +77,7 @@ def _convert(mid, m, mobs):
             return None
         mm = {"centerX": -left, "centerY": -top, "mag": 4,
               "width": info["VRRight"] - left, "height": info["VRBottom"] - top}
-    fh = []
+    fh, no_drop = [], []
     for layer, groups in (m.get("foothold") or {}).items():
         if not isinstance(groups, dict):
             continue
@@ -88,6 +88,8 @@ def _convert(mid, m, mobs):
                 if isinstance(s, dict) and "x1" in s:
                     fh.append([int(i), int(layer), int(g), s["x1"], s["y1"], s["x2"], s["y2"],
                                s.get("prev", 0), s.get("next", 0)])
+                    if s.get("forbidFallDown"):
+                        no_drop.append([int(layer), int(i)])
     ropes = []
     for r in (m.get("ladderRope") or {}).values():
         if isinstance(r, dict) and "x" in r:
@@ -105,7 +107,8 @@ def _convert(mid, m, mobs):
                            "y": v.get("cy", v.get("y")), "fh": v.get("fh", 0)})
     return {"id": mid, "minimap": {k: mm[k] for k in ("centerX", "centerY", "mag", "width", "height")},
             "town": bool(info.get("town")), "return_map": info.get("returnMap"),
-            "footholds": fh, "ropes": ropes, "portals": portals, "spawns": spawns}
+            "footholds": fh, "ropes": ropes, "portals": portals, "spawns": spawns,
+            **({"no_drop": no_drop} if no_drop else {})}
 
 
 # ---- lookup ---------------------------------------------------------------------------------
@@ -141,6 +144,9 @@ def _split(name):
     return _norm(m.group(1)), num
 
 
+SCROLLS_OVER = 144   # minimap px: maps up to this tall show their full height
+
+
 def size_fits(map_size, minimap_size):
     """Does a minimap box of minimap_size (w, h) show a map of map_size world px (at 1/16)?
     Each direction on its own:
@@ -149,13 +155,16 @@ def size_fits(map_size, minimap_size):
       up-down    the full height, or a scrolling window onto a taller map: always 112 tall (all 7
                  such maps visited). Any box over 100 used to pass for one: Snail Hunting Ground
                  III (101 tall), its name read as "Ground m", could have been I or II too - the
-                 bot didn't know where it was and stopped (12-24)
+                 bot didn't know where it was and stopped (12-24). And only maps taller than
+                 SCROLLS_OVER scroll: of 54 visited, those up to 143 tall showed all of it, those
+                 from 156 a window. The Tree That Grew II (167) read as "I" passed for I (119):
+                 the bot walked by the wrong map for 2 min
     A 51 px tall box isn't a window onto a 143 px tall map: that let The Forest East of
     Henesys pass for The Rain-Forest East of Henesys."""
     w, h = expected_minimap(map_size)
     W, H = minimap_size
     x_ok = w <= W + 2.5 or W >= 195
-    y_ok = abs(h - H) <= 2.5 or (h > H + 2.5 and abs(H - 112) <= 3)
+    y_ok = abs(h - H) <= 2.5 or (h > SCROLLS_OVER and abs(H - 112) <= 3)
     return x_ok and y_ok
 
 
@@ -270,6 +279,17 @@ def platforms(m, tf=None):
     return out
 
 
+def no_drop(m, tf):
+    """The parts of each floor the game doesn't let us drop through (Down + jump): {floor id: [(x0, x1), ...]} in
+    minimap px. (Ant Tunnel, dungeons: 70 maps have some.)"""
+    marked, out = {tuple(f) for f in m.get("no_drop", ())}, {}
+    for run in _floor_runs(m) if marked else ():
+        for f in run:
+            if (f[1], f[0]) in marked:
+                out.setdefault(run[0][1] * 10000 + run[0][0], []).append((tf.x(f[3]), tf.x(f[5])))
+    return out
+
+
 def spawn_floors(m):
     """Monster spawn points (the red dots) per floor: {platform id: number of spawns}. A spawn
     sits on its foothold ("fh"); without one, on the first floor below it. Floors missing here
@@ -297,30 +317,35 @@ def spawn_floors(m):
 
 
 def _floor_runs(m):
-    """Runs of connected floor footholds, left to right, long enough to stand on (cached per map)."""
+    """Runs of connected floor footholds, left to right, long enough to stand on (cached per map).
+    Where two branches grow out of one point, the piece before them leads on into only one of them: the
+    other is a run of its own (12-26: Ellinia lost 91 pieces that way, and the bot stood on one of them
+    "off the map"). Those come last, so the floors without them keep their shape and number."""
     cached = m.get("_runs")
     if cached is not None:
         return cached
     segs = {(f[1], f[0]): f for f in m["footholds"]}          # (layer, id) -> segment
     floor = lambda f: f[5] > f[3]                              # x2 > x1: walkable from above
     out, used = [], set()
-    for key, f in segs.items():
-        if key in used or not floor(f):
-            continue
-        prev = segs.get((f[1], f[7]))
-        if prev is not None and floor(prev) and prev[5] == f[3] and prev[6] == f[4]:
-            continue                                           # not the start of its run
-        run = []
-        cur = f
-        while cur is not None and floor(cur) and (cur[1], cur[0]) not in used:
-            used.add((cur[1], cur[0]))
-            run.append(cur)
-            nxt = segs.get((cur[1], cur[8]))
-            if nxt is None or nxt[3] != cur[5] or nxt[4] != cur[6]:
-                break
-            cur = nxt
-        if run[-1][5] - run[0][3] >= MIN_PLATFORM_PX:
-            out.append(run)
+    for forks in (False, True):
+        for key, f in segs.items():
+            if key in used or not floor(f):
+                continue
+            prev = segs.get((f[1], f[7]))
+            if prev is not None and floor(prev) and prev[5] == f[3] and prev[6] == f[4] \
+                    and not (forks and (prev[1], prev[0]) in used):
+                continue                                       # not the start of its run
+            run = []
+            cur = f
+            while cur is not None and floor(cur) and (cur[1], cur[0]) not in used:
+                used.add((cur[1], cur[0]))
+                run.append(cur)
+                nxt = segs.get((cur[1], cur[8]))
+                if nxt is None or nxt[3] != cur[5] or nxt[4] != cur[6]:
+                    break
+                cur = nxt
+            if run[-1][5] - run[0][3] >= MIN_PLATFORM_PX:
+                out.append(run)
     m["_runs"] = out
     return out
 

@@ -64,7 +64,8 @@ REST_MAX_UNTRIED = 6   # rest spots: at most this many never-tried moves on the 
 REST_TRIP_MAX = 15.0   # seconds of travel: rest spots further than this only as a last resort
 SWEEP_LEG = 6.0        # minimap px walked per step when sweeping a platform
 RUN_INTO_MOVE = 8.0    # minimap px before a running move where a walk hands over to it, moving
-STAY_WAIT = 8.0        # s: stay mode waits this long on a floor that's all in view, then the next
+STAY_WAIT = 1.0        # s: stay mode leaves a floor this long after its last kill (or getting to an empty one)
+STAY_LOST = 60.0       # s on the way to the next chosen floor: can't get there now, skip it this once
 SWEEP_SEEN_MARGIN = 80  # screen px: the sweep ends once its far point is this far inside the view
 FELL = 3.0            # s further from the target than at the last move: we fell off
 MAX_MOVES = 8          # moves toward one target before giving up on it for now
@@ -106,6 +107,7 @@ class Explorer:
             import wzmaps
             dot = mapgraph.DOT_ABOVE_SURFACE           # walls as dot heights, like floors
             self.world.walls = [(x, a - dot, b - dot) for x, a, b in wzmaps.walls(self.n.wz, self.n.wz_tf)]
+            self.world.no_drop = wzmaps.no_drop(self.n.wz, self.n.wz_tf)
             # hidden portals to elsewhere on this map (Up on "hide01" -> "tohide01"): moves too
             self.world.inner_portals = wzmaps.inner_portals(self.n.wz, self.n.wz_tf)
             if self.world.inner_portals:
@@ -854,7 +856,8 @@ class Explorer:
     def unproven_moves(self, cur, dst):
         """How many moves on the planned route from cur to dst have never worked (None: no
         route). An untried climb up a known (verified) rope/ladder counts as proven: it's
-        lined up on screen, and where it leads is known."""
+        lined up on screen, and where it leads is known. So do a jump off a rope onto a ledge and a
+        drop onto the floor right below."""
         route = self.graph.route(cur, dst)
         if route is None:
             return None
@@ -866,7 +869,9 @@ class Explorer:
             known_rope = kind == "climb" and f < 2 and any(
                 abs(c["x"] - x) <= 1.5 and c.get("verified") and not c.get("dead")
                 for c in self.n.layout.climbables)
-            n += 0 if ok or known_rope else 1
+            off_rope = kind == "ropechain" and f < 2 and (a.id, q.id, "land") in self.graph.chains
+            drop = kind == "drop" and f < 2 and self.graph.sure_drop(a, q)
+            n += 0 if ok or known_rope or off_rope or drop else 1
             a = q
         return n
 
@@ -875,7 +880,8 @@ class Explorer:
         not a rope, with no monsters seen there lately. Monster-prone platforms (saved counts)
         and long trips cost more. Returns (platform, why) or (None, None)."""
         now = time.time()
-        costs = self.graph.costs_from(cur)
+        pos = self.n.pos()
+        costs = self.graph.costs_from(cur, at=pos[0] if pos and cur.contains(*pos, tol=3) else None)
         last = getattr(self, "mob_last", {})
         bottom = max(p.level for p in self.graph.platforms)
         # which platforms monsters can walk onto from a neighbour: they turn around at edges
@@ -1280,6 +1286,94 @@ class Explorer:
     _closest = (None, 0.0)       # (floor, seconds): the nearest we've been to the target so far
     _left, _falls = 0.0, 0       # seconds to go at the last move; falls forgiven this round
 
+    ROPE_UNTRIED = 15        # minimap px of walking: how much further we go for a rope that has worked before
+    ROPE_MISSED = 100        # ... and to stay away from one we missed lately (per miss: 20 s lost under a rope 98
+                             # screen px up, 12-26). Each wears off, slowly if that rope has never worked
+
+    def rope_at(self, x):
+        return next((c for c in self.n.layout.climbables if abs(c["x"] - x) <= 0.6 and not c.get("dead")), {})
+
+    def rope_misses(self, x):
+        c = self.rope_at(x)
+        if not c.get("missed"):
+            return 0
+        forgive = self.world.FORGIVE * (1 if c.get("climbed") else 6)
+        return max(0, c["missed"] - int((time.time() - c.get("miss_t", 0)) / forgive))
+
+    ROPE_TOO_HIGH = 85       # screen px: a jump's top is ~79. In Mushroom Garden one hangs 98 up: never caught
+
+    def rope_extra(self, a, r, known=None):
+        """Minimap px of walking the rope at r (from floor a) is worth avoiding by."""
+        c = self.rope_at(r)
+        new = not c.get("climbed") and not (known and abs(known - r) <= 1.5)
+        high = new and self.graph._hangs(a, r) * (self.n.scale or 16) > self.ROPE_TOO_HIGH
+        return self.ROPE_UNTRIED * new + self.ROPE_MISSED * (high + self.rope_misses(r))
+
+    def plan(self, cur, target):
+        """The way from cur to target: [(floor, (kind, x)), ...] or None. Where several ropes go to the same
+        floor, the one that makes the whole trip shortest. (The map kept one per floor: in Mushroom Garden it
+        went all the way to the left rope each time, past two others - 34 s to its rest spot, 12-26.)
+        A floor one or two moves away: whichever way there is shortest from where we stand, like up the nearest
+        rope and off it onto a ledge."""
+        route = self.graph.route(cur, target)
+        pos = self.n.pos() if route else None
+        if pos is None:
+            return route
+        ways = [route]
+        if len(route) <= 2:
+            ways += [[(target, mv)] for q, mv in self.graph.allowed_moves(cur) if q.id == target.id]
+            ways += [[(q, mv), (target, then)] for q, mv in self.graph.allowed_moves(cur) if q.id != target.id
+                     for r, then in self.graph.allowed_moves(q) if r.id == target.id]
+        ways = [self.best_ropes(cur, way, pos[0]) for way in ways]
+        return min(ways, key=lambda way: self.trip_cost(cur, way, pos[0]))
+
+    def best_ropes(self, a, way, at):
+        out = []
+        for i, (q, (kind, x)) in enumerate(way):
+            ropes = self.graph.ropes_between(a, q, kind)
+            if len(ropes) > 1:
+                known = (self.world.edges.get((a.id, q.id, kind)) or {}).get("ok") and x
+                then = way[i + 1][1][1] if i + 1 < len(way) else None
+
+                def cost(r):
+                    return (abs(r - at) + (abs(then - r) if then is not None else 0)
+                            + self.rope_extra(a, r, known))
+                x = min(ropes, key=cost)
+            elif kind == "drop":                       # (right here, if it's above the floor we want)
+                x = self.graph.drop_at(a, q, at, x)
+            out.append((q, (kind, x)))
+            at, a = x, q
+        return out
+
+    def trip_cost(self, a, way, at):
+        total = 0.0
+        for q, (kind, x) in way:
+            known = (self.world.edges.get((a.id, q.id, kind)) or {}).get("ok") and x
+            total += self.graph.cost(a, q, kind, x, at=at) or 0.0
+            if kind in ("climb", "descend"):
+                total += 0.1 * self.rope_extra(a, x, known)
+            a, at = q, self.graph.arrive(q, x)
+        return total
+
+    def rope_done(self, cur, nxt, kind, x, ok):
+        """How a climb went, remembered per rope. True if it failed and another rope there is worth a go first
+        (then it doesn't count against climbing there)."""
+        c = self.rope_at(x) if kind == "climb" else None    # (down it says nothing about catching it from below)
+        if not c:
+            return False
+        if ok:
+            c["climbed"], c["missed"] = c.get("climbed", 0) + 1, 0
+        else:
+            c["missed"], c["miss_t"] = self.rope_misses(x) + 1, round(time.time())
+        self.n.layout.save()
+        if ok:
+            return False
+        others = [r for r in self.graph.ropes_between(cur, nxt, kind) if abs(r - x) > 1.5 and not self.rope_misses(r)]
+        if others:
+            self.log(f"  missed the rope at x={x:.1f} - next time one of the others there "
+                     f"({', '.join(f'{r:.1f}' for r in others)})")
+        return bool(others)
+
     def go(self, cur, target):
         if cur is not None and cur.id == target.id:
             self.moves_to_target = 0              # standing on it: it's been reached
@@ -1305,7 +1399,7 @@ class Explorer:
             self.target, self.sweep_to, self.moves_to_target = None, None, 0
             self.rebuild()
             return False
-        route = self.graph.route(cur, target)
+        route = self.plan(cur, target)
         skip = getattr(self.world, "skip_until", None)
         if not route and skip:
             # moves skipped for missing twice were the only way: a skip is for picking another
@@ -1315,7 +1409,7 @@ class Explorer:
                      f"missing - trying them again")
             skip.clear()
             self.rebuild()
-            route = self.graph.route(cur, target)
+            route = self.plan(cur, target)
         if not route and self.world.fixed and time.time() - getattr(self, "_softened", 0) > 60:
             # every floor here is real (game data): when failures have cut off the only way,
             # give the written-off moves another try rather than giving up on the target
@@ -1329,7 +1423,7 @@ class Explorer:
                 self.log(f"  no way to platform {target.id} left - giving {n} failed move(s) another try")
                 self.world.dirty = True
                 self.rebuild()
-                route = self.graph.route(cur, target)
+                route = self.plan(cur, target)
         if not route:
             self.world.failed_target(target.id)
             self.failed[target.id] = time.time() + 60
@@ -1372,6 +1466,7 @@ class Explorer:
         target_x = xs[end]
         self.log(f"    walking from x={pos[0]:.1f} on {cur.id} toward x={target_x:.1f} - route: "
                  + ", ".join(f"{k} {q.id} at {x:.1f}" for q, (k, x) in route[:4]))
+        self.heading_x = target_x             # (it was still the last trip's: turned back to fight there)
         self.c.move_to(target_x, tol=1.0, timeout=8 + abs(target_x - pos[0]) * 0.3, on_tick=self.walk_tick)
         p, now_on = self.here()
         if self.c.interrupted or now_on is None:
@@ -1428,7 +1523,8 @@ class Explorer:
                 x = min(ropes, key=lambda r: abs(r - x))
         pos = self.n.pos()
         walk_x = x
-        if kind == "climb" and pos and self.n.jump_grab_rope(x) is not None:
+        up = kind in ("climb", "ropechain")
+        if up and pos and self.n.jump_grab_rope(x) is not None:
             # a climb is done by running at the rope and jumping onto it: walk to where that
             # run starts, not right under the rope
             walk_x = self.n.jump_grab_start(x, pos, (cur.x0, cur.x1))
@@ -1442,7 +1538,7 @@ class Explorer:
             if kind.startswith("leap_") and kind.endswith("_run"):
                 s_ = 1 if "_right_" in kind else -1
                 run_dir = s_ if s_ * (x - pos[0]) > 0 else None
-            elif kind == "climb" and walk_x == pos[0]:
+            elif up and walk_x == pos[0]:
                 run_dir = 1 if x > pos[0] else -1      # (jump_grab_start said: run from here)
             if run_dir is not None and abs(x - pos[0]) > RUN_INTO_MOVE + 2:
                 near = x - run_dir * RUN_INTO_MOVE
@@ -1451,7 +1547,7 @@ class Explorer:
                 if self.c.interrupted:
                     return True                    # (a monster ahead: the hunter's turn)
                 pos = self.n.pos() or pos
-                walk_x = x if kind != "climb" else pos[0]
+                walk_x = pos[0] if up else x
         if pos and abs(walk_x - pos[0]) > 2 * SWEEP_LEG:
             x_move, x = x, walk_x
             # far from where the move starts: walk one short leg toward it and hand back to
@@ -1511,12 +1607,7 @@ class Explorer:
             self.c.move_to(x, tol=0.8, on_tick=getattr(self, "walk_tick", None))
         elif kind == "climb":
             self.climb(x, bounds)
-            if getattr(self.n, "grab_aborted", False):
-                # a monster came at us by the rope: fight it (the hunter, next tick), then the
-                # same climb again - not a failed move
-                self.n.grab_aborted = False
-                self.log(f"  monster next to the rope at x={x:.1f} - fighting it first, then climbing")
-                self.moves_to_target = max(0, self.moves_to_target - 1)
+            if self.fight_at_rope(x):
                 return False
             self.n.get_off_climbable()
         elif kind == "jump_up":
@@ -1552,12 +1643,15 @@ class Explorer:
             self.n.get_off_climbable()
         elif kind == "ropechain":
             xs = self.graph.chains.get((cur.id, nxt.id)) or [x]
-            land = self.graph.chains.get((cur.id, nxt.id, "land"))
+            land, to = (self.graph.chains.get((cur.id, nxt.id, k)) for k in ("land", "to"))
             self.log(f"  rope chain: {' -> '.join(f'{r:.0f}' for r in xs)}"
-                     + (f", then jump {'right' if land > 0 else 'left'} off the top" if land else ""))
-            ok = self.n.rope_chain(xs, bounds=bounds, log=self.log)
+                     + (f", then jump {'right' if land > 0 else 'left'} off "
+                        f"{'the top' if to[-1] is None else f'at height {to[-1]:.0f}'}" if land else ""))
+            ok = self.n.rope_chain(xs, bounds=bounds, log=self.log, to=to)
+            if self.fight_at_rope(x):
+                return False
             if land and ok:
-                self.n.jump_off_rope_top("right" if land > 0 else "left")
+                self.n.jump_off_rope("right" if land > 0 else "left", land=nxt)
             else:
                 self.n.get_off_climbable()
         elif kind == "descend":
@@ -1570,6 +1664,12 @@ class Explorer:
         elif kind == "portal":
             self.use_inner_portal(x, nxt)
         self.settle()
+        if kind == "drop":
+            p, on = self.here()
+            if on is not None and self.n.hangs_under(p, on.level_at(p[0])):
+                self.log(f"  caught the rope at x={p[0]:.1f} on landing - climbing back onto {on.id}")
+                self.n.climb_last_bit(on.level_at(p[0]))
+                self.settle(timeout=0.8)
         mm = self.c.vision.minimap
         if mm is None or self.n._map_key() != self.n.size_key:
             # the move took us through a portal (a touch portal on a rope, say): it didn't fail,
@@ -1577,21 +1677,28 @@ class Explorer:
             self.log(f"  {kind} {cur.id} -> {nxt.id}: the map changed on the way - not recording it")
             return True
         p, now_on = self.here()
+        if now_on is None and self.get_off():            # (left hanging on a rope)
+            p, now_on = self.here()
         if now_on is not None and now_on.id == nxt.id:   # (graph objects are rebuilt mid-move)
             getattr(self, "_streak", {}).pop((cur.id, nxt.id, kind), None)
+            self.rope_done(cur, nxt, kind, x, True)
             self.world.record(cur.id, nxt.id, kind, x, True)
             self.rebuild()
             return True
+        other_rope = self.rope_done(cur, nxt, kind, x, False)
         hp_after = self._hp()
         if hp_before is not None and hp_after is not None and hp_after < hp_before - 0.005:
             # hit by a monster on the way: the knock-back says nothing about the move itself
             self.log(f"  {kind} {cur.id} -> {nxt.id} didn't arrive, but we were hit on the way "
                      f"(HP {hp_before:.0%} -> {hp_after:.0%}) - not counting it against the move")
-            self._missed(cur, nxt, kind)
+            if not other_rope:
+                self._missed(cur, nxt, kind)
             self.rebuild()
             return False
-        e_rec = self.world.record(cur.id, nxt.id, kind, x, False)
-        self._missed(cur, nxt, kind)
+        e_rec = None
+        if not other_rope:
+            e_rec = self.world.record(cur.id, nxt.id, kind, x, False)
+            self._missed(cur, nxt, kind)
         if kind.startswith("leap_") and e_rec is not None and p is not None:
             # learn the take-off spot: landed past the target -> take off a little earlier next
             # time, short of it -> a little later (within the floor). A running leap onto an
@@ -1627,6 +1734,16 @@ class Explorer:
                 self.log(f"  the floor goes on past x={edge:.1f} - platform {cur.id} extended to x={p[0]:.1f}")
         self.rebuild()
         return False
+
+    def fight_at_rope(self, x):
+        """True if a monster came at us by the rope: fight it (the hunter, next tick), then the same climb
+        again - not a failed move."""
+        if not getattr(self.n, "grab_aborted", False):
+            return False
+        self.n.grab_aborted = False
+        self.log(f"  monster next to the rope at x={x:.1f} - fighting it first, then climbing")
+        self.moves_to_target = max(0, self.moves_to_target - 1)
+        return True
 
     STREAK_SKIP = 2          # non-arrivals in a row (any reason) before a move is skipped a while
     SKIP_FOR = 300           # s
@@ -1817,6 +1934,11 @@ class Explorer:
             return False
         return self.n.climb_at(x, verbose=False, bounds=bounds)
 
+    def get_off(self):
+        """On no floor: get off the rope or ladder we hang on, if that's it. True if it did something."""
+        p = self.n.pos()
+        return self.off_rope(p) if p is not None and self.n.on_climbable(p) is not None else False
+
     def off_rope(self, p):
         """Still hanging on a rope/ladder when the next move is planned: a climb stopped short
         of the top (hit on the way, or let go of Up too soon) - and a hanging character counts
@@ -1831,10 +1953,13 @@ class Explorer:
             self.settle(timeout=0.8)
             return True
         at = top or p
+        land = self.graph.off_rope_side(rope, at[1]) if "rope_top" in rope else None
         near = [q for q in self.graph.platforms if abs(q.level_at(min(max(at[0], q.x0), q.x1)) - at[1]) <= 4
                 and not (q.x0 <= at[0] <= q.x1)]
         side = "left"
-        if near:
+        if land:
+            side = "right" if land > 0 else "left"
+        elif near:
             q = min(near, key=lambda q: min(abs(q.x0 - at[0]), abs(q.x1 - at[0])))
             side = "right" if q.cx > at[0] else "left"
         else:
@@ -1956,7 +2081,8 @@ class Explorer:
                 if not any(g & f for f in floors):
                     floors.append(g)
             first = next((n for n, f in enumerate(floors) if cur.id in f), 0)
-            h = self.home = {"key": key, "floors": floors, "i": first, "ends": 0, "since": time.time()}
+            h = self.home = {"key": key, "floors": floors, "i": first, "ends": 0, "since": time.time(),
+                             "spent": 0.0, "looked": None, "going": None, "skip": None}
             for f in floors:
                 ps = [self.graph.by_id[i] for i in f]
                 self.log(f"stay mode: {'chosen' if picked else 'start'} floor - platform(s) "
@@ -1964,13 +2090,59 @@ class Explorer:
                          f"{max(q.x1 for q in ps):.0f})")
         return h
 
+    def next_home(self, why):
+        """Stay mode: on to the next chosen floor. False if there's only the one."""
+        h = self.home
+        n = len(h["floors"])
+        if n < 2:
+            return False
+        i = (h["i"] + 1) % n
+        if i == h["skip"] and n > 2:
+            i = (i + 1) % n
+        h.update(i=i, ends=0, since=time.time(), spent=0.0, skip=None, going=time.time())
+        self.heading_x = None                  # (where the last trip was heading)
+        self.log(f"stay mode: {why} - on to the next chosen floor")
+        return True
+
+    def home_turn(self, cur, now, most, busy=False):
+        """Stay mode with several chosen floors: is it time for the next one? True from then
+        until we're there (the hunter fights only what's in the way meanwhile). A floor used to
+        be left only once nothing was left on it - but a busy one fills up faster than we clear
+        it, also while we were already on the way out: 4 minutes on Northern Top's middle floor
+        "heading to" the top left one, which looked as if it was never hunted (12-25). Now it's
+        the next floor's turn after `most` s of looking at this one, at the latest.
+        busy: there's something to fight on it, or a kill was just confirmed (the floor is left
+        STAY_WAIT s after that)."""
+        h = getattr(self, "home", None)
+        if not getattr(self, "stay_mode", False) or not h or len(h["floors"]) < 2 or cur is None:
+            return False
+        mine = next((n for n, f in enumerate(h["floors"]) if cur.id in f), None)
+        if mine is None:
+            return False                       # knocked off them: off_home() has its own rule
+        if mine != h["i"]:
+            if h["going"] is not None and now - h["going"] <= STAY_LOST:
+                return True
+            if h["going"] is not None:
+                self.log(f"stay mode: couldn't get to the next chosen floor in {STAY_LOST:.0f} s - "
+                         f"staying on this one for now")
+                h["skip"] = h["i"]
+            h.update(i=mine, ends=0, since=now, spent=0.0)     # (or knocked onto another chosen floor)
+        if busy or h["going"] is not None:
+            h["since"] = now                   # (empty since now at the earliest; or just got here)
+        h["going"] = None
+        # (only time spent looking at this floor: not rests, or finding the way back to it)
+        if h["looked"] is not None and 0 < now - h["looked"] < 1.0:
+            h["spent"] += now - h["looked"]
+        h["looked"] = now
+        return h["spent"] > most and self.next_home(f"{most:.0f} s on this floor")
+
     def _stay_step(self, p, cur, h, player_screen=None):
         floors = h["floors"]
         mine = next((n for n, f in enumerate(floors) if cur.id in f), None)
         if mine is not None and mine != h["i"] and h.get("going") is None:
-            h.update(i=mine, ends=0, since=time.time())    # knocked onto another chosen floor
-        if mine is not None and mine == h["i"]:
-            h["going"] = None
+            h.update(i=mine, ends=0, since=time.time(), spent=0.0)   # knocked onto another chosen floor
+        if mine is not None and mine == h["i"] and h["going"] is not None:
+            h.update(going=None, since=time.time())
         plats = [self.graph.by_id[i] for i in floors[h["i"]]]
         if mine != h["i"]:
             costs = self.graph.costs_from(cur)
@@ -1990,17 +2162,10 @@ class Explorer:
         self.target, self.target_why = cur, "chosen floor (stay mode)"
         self.moves_to_target = 0
 
-        def next_floor(why):
-            if len(floors) > 1:
-                h.update(i=(h["i"] + 1) % len(floors), ends=0, since=time.time(), going=True)
-                self.log(f"stay mode: {why} - on to the next chosen floor")
-                return True
-            return False
-
         lo = min(q.x0 for q in plats) + 3.5
         hi = max(q.x1 for q in plats) - 3.5
         if hi <= lo:                                      # a tiny floor: stand and fight a while
-            if time.time() - h["since"] > STAY_WAIT and next_floor("small floor checked"):
+            if time.time() - h["since"] > STAY_WAIT and self.next_home("small floor checked"):
                 return True
             return False
 
@@ -2018,7 +2183,7 @@ class Explorer:
         if (stop_at(1) - p[0]) <= 2 and (p[0] - stop_at(-1)) <= 2:
             # the whole floor is in view (and empty, or the hunter would be fighting): wait
             # here for respawns a while, then on to the next chosen floor
-            if time.time() - h["since"] > STAY_WAIT and next_floor("whole floor in view and empty"):
+            if time.time() - h["since"] > STAY_WAIT and self.next_home("whole floor in view and empty"):
                 return True
             self.c.release_all()
             time.sleep(0.3)
@@ -2026,7 +2191,7 @@ class Explorer:
         end = stop_at(d)
         if (end - p[0]) * d <= 2:                         # this end is seen: turn round
             h["ends"] += 1
-            if h["ends"] >= 2 and next_floor("walked this floor both ways"):
+            if h["ends"] >= 2 and self.next_home("walked this floor both ways"):
                 return True
             d = self._stay_dir = -d
             end = stop_at(d)

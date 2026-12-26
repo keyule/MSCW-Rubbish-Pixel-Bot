@@ -99,6 +99,8 @@ class LearnPanel:
         self.boxes = []               # [cls, x0, y0, x1, y1] in image px
         self.sel = None               # index into boxes
         self.drag = None
+        self.waiting = False          # the model is still looking for this frame's boxes
+        self._found = {}              # frame -> boxes, from the model's threads
         self.history = []             # frames shown before (for Back)
         self.s = 1.0
 
@@ -148,7 +150,7 @@ class LearnPanel:
         if f is None:
             pend = [p for p in self.q.pending() if p != self.f]
             f = pend[0] if pend else None
-        self.f, self.boxes, self.sel = f, [], None
+        self.f, self.boxes, self.sel, self.waiting = f, [], None, False
         self.refresh_count()
         if f is None:
             self.img = None
@@ -162,17 +164,21 @@ class LearnPanel:
         self.img = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
         self._photo_src = None
         self.redraw("loading the model's boxes...")
-        self._result = None
+        self.waiting = True
+        self._found.pop(f, None)
         threading.Thread(target=self._predict, args=(f, self.img), daemon=True).start()
-        self.frame.after(100, self._wait_boxes)
+        self.frame.after(100, self._wait_boxes, f)
 
-    def _wait_boxes(self):
-        """(Tk isn't thread-safe: the model runs in a thread, the boxes are picked up here.)"""
-        r = self._result
-        if r is None:
-            self.frame.after(100, self._wait_boxes)
+    def _wait_boxes(self, f):
+        """(Tk isn't thread-safe: the model runs in a thread, the boxes are picked up here.) Until this
+        frame's are there: another one's, late because it was skipped, once ended the wait for good."""
+        if f != self.f or not self.waiting:
             return
-        self._got_boxes(*r)
+        if f not in self._found:
+            self.frame.after(100, self._wait_boxes, f)
+            return
+        self.waiting = False
+        self._got_boxes(f, self._found.pop(f))
 
     def _predict(self, f, img):
         out = []
@@ -186,7 +192,7 @@ class LearnPanel:
                         out.append([self.classes.index(name), x0, y0, x1, y1])
         except Exception as e:
             print(f"[learn] couldn't run the model: {e}")
-        self._result = (f, out)
+        self._found[f] = out
 
     def _got_boxes(self, f, out):
         if f == self.f and not self.boxes:
@@ -278,6 +284,9 @@ class LearnPanel:
 
     def save(self):
         if self.img is None or self.f is None:
+            return
+        if self.waiting:                      # (saved now, it would teach that nothing is there)
+            self.redraw("still loading the model's boxes - one moment")
             return
         f = self.f
         pl = self.classes.index("player") if "player" in self.classes else None

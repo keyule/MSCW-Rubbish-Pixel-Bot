@@ -22,15 +22,10 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import messagebox
 
-try:
-    import customtkinter as ctk
-except ImportError:
-    sys.exit("The window needs one more package: run setup.bat again (or: python -m pip install customtkinter).")
-
-from ui import config, theme as t
+from ui import config, theme as t, widgets
 from ui.advanced import AdvancedPage
 from ui.config import (CC_OVERRIDE, PROFILES, apply_cc, apply_ignored, apply_range, find_profile, game_keys,
-                       load_settings, profile_names, profile_opts, use_class, use_profile)
+                       load_settings, only_skill, profile_names, profile_opts, use_class, use_profile)
 from ui.get21page import Get21Page
 from ui.home import HomePage
 from ui.person import CharacterPage
@@ -38,6 +33,7 @@ from ui.settings import SettingsPage
 from ui.training import TrainingPage
 
 import character                                    # (the bot's modules: config.py puts them on the path)
+import files
 import session
 from capture import exp_fraction, find_minimap, find_window, grab, hp_fraction, mp_fraction, uncovered, window_rect
 
@@ -91,26 +87,26 @@ class LogPipe:
     def __init__(self, q):
         self.q = q
         self.f = None
-        self.buf = ""
+        self.lines, self.lock = files.WholeLines(), threading.RLock()     # (many threads print)
 
     def new_file(self):
         logs = ROOT / "logs"
         logs.mkdir(exist_ok=True)
-        if self.f:
-            self.f.close()
         path = logs / f"hunt_{datetime.now():%Y%m%d_%H%M%S}.log"
-        self.f = open(path, "w", encoding="utf-8")
+        with self.lock:
+            if self.f:
+                self.f.close()
+            self.f = open(path, "w", encoding="utf-8")
         return path
 
     def write(self, s):
-        self.buf += s
-        while "\n" in self.buf:
-            line, self.buf = self.buf.split("\n", 1)
-            stamp = f"{datetime.now():%H:%M:%S}"
-            if self.f and line.strip():
-                self.f.write(f"{datetime.now():%H:%M:%S.%f}"[:-3] + " " + line + "\n")
-                self.f.flush()
-            self.q.put((stamp, line))
+        for line in self.lines.add(s):
+            with self.lock:
+                stamp = f"{datetime.now():%H:%M:%S.%f}"
+                if self.f and line.strip():
+                    self.f.write(stamp[:-3] + " " + line + "\n")
+                    self.f.flush()
+                self.q.put((stamp[:8], line))
 
     def flush(self):
         pass
@@ -134,11 +130,9 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         self.to_key = config.tk_key
 
         t.set_scale()
-        # CTk keeps the window hidden until run(). Don't withdraw() it here: CTk remembers that and
-        # then never shows it, whatever deiconify() says.
-        self.root = ctk.CTk(fg_color=t.VOID)
+        self.root = widgets.Window(t.VOID)                 # (hidden until run())
         self.root.title(APP_TITLE)
-        self.root.iconbitmap(str(ROOT / "ui" / "icon.ico"))
+        self.root.iconbitmap(default=str(ROOT / "ui" / "icon.ico"))
         t.ttk_style(self.root)
         self.build()
         self.place_window()
@@ -151,6 +145,9 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         self.root.after(1000, self.poll_map)
         threading.Thread(target=self.watch_game, daemon=True, name="watch_game").start()
         print("[app] ready - open MapleStory and press Start (or the hotkey)")
+        if config.UNREADABLE:
+            print(f"[app] {config.UNREADABLE}")
+            self.say(config.UNREADABLE, error=True, stay=True)
 
     # ================================================================ layout
     def build(self):
@@ -169,8 +166,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         for (name, _ic), make, scrolls in zip(self.PAGES, (self.build_home, self.build_training, self.build_character,
                                                           self.build_get21, self.build_settings, self.build_advanced),
                                               (False, False, True, False, True, False)):
-            p = ctk.CTkScrollableFrame(area, fg_color="transparent", corner_radius=0, scrollbar_button_color=t.RAISED,
-                                       scrollbar_button_hover_color=t.HOVER) if scrolls else t.clear_frame(area)
+            p = widgets.ScrollFrame(area, t.RAISED, t.HOVER) if scrolls else t.clear_frame(area)
             make(p)
             self.pages[name] = p
         foot = t.clear_frame(self.root)
@@ -186,7 +182,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         self.built = True
 
     def build_sidebar(self):
-        bar = self.sidebar = ctk.CTkFrame(self.root, fg_color=t.CARBON, corner_radius=0, width=136)
+        bar = self.sidebar = widgets.Frame(self.root, width=136, fg_color=t.CARBON)
         bar.grid(row=0, column=0, rowspan=4, sticky="ns")
         bar.grid_propagate(False)
         bar.pack_propagate(False)
@@ -226,7 +222,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
     def fit_width(self, e):
         if e.widget is not self.root:
             return
-        narrow = e.width / ctk.ScalingTracker.get_window_scaling(self.root) < self.NARROW
+        narrow = e.width < widgets.px(self.NARROW)
         if narrow == self.narrow:
             return
         self.narrow = narrow
@@ -331,7 +327,8 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
             time.sleep(2.0)
 
     def driving(self):
-        """What is playing the character now: "train", "get21", "travel", "learn", "points" or None."""
+        """What is playing the character now: "train", "get21", "travel", "learn", "points" or None.
+        (Each of the last four is found by its name: <name>_thread, stopped with <name>_stop.)"""
         if self.state != "idle":
             return "train"
         for name in ("get21", "travel", "learn", "points"):
@@ -373,8 +370,8 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         m.tk_popup(b.winfo_rootx() + b.winfo_width(), b.winfo_rooty())
 
     def _ask_name(self, title, prompt):
-        name = ctk.CTkInputDialog(title=title, text=prompt, button_fg_color=t.SPARK, button_hover_color=t.EMBER,
-                                  fg_color=t.CARBON, entry_fg_color=t.VOID, entry_border_color=t.BORDER).get_input()
+        name = widgets.ask(self.root, title, prompt, dict(fg_color=t.SPARK, hover_color=t.EMBER),
+                           dict(fg_color=t.CARBON, entry_fg_color=t.VOID, entry_border_color=t.BORDER))
         if name is None:
             return None
         name = " ".join(name.split())
@@ -516,7 +513,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         elif now == "train":
             self.stop()
         else:
-            getattr(self, "g21_stop" if now == "get21" else f"{now}_stop").set()
+            getattr(self, f"{now}_stop").set()
             print(f"[app] stopping: {self.DOING[now].lower()}")
 
     def start(self):
@@ -550,7 +547,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         if kind in ("Stopped", "KeyboardInterrupt"):
             print(f"[{tag}] stopped")
             return
-        plain = kind in ("NotFocused", "SystemExit") or "window not found" in str(e)
+        plain = kind in ("NotFocused", "NoMinimap", "SystemExit") or "window not found" in str(e)
         print(f"[{tag}] stopped: {e}" if plain else f"[{tag}] stopped: {kind}: {e}")
         if not plain:
             import traceback
@@ -709,14 +706,14 @@ def make_build(s, stop):
     apply_ignored(s)
     prof = profile_opts(s)
     print(f"class: {s.get('profile')} (skill key: {prof.get('skill') or 'none'}"
-          + (", skill only - rests when out of MP" if prof.get("skill_only") else "") + ")")
+          + (", skill only - rests when out of MP" if only_skill(s) else "") + ")")
     if s.get("until_level"):
         print(f"goal: stop at level {s['until_level']}")
 
     def build(c):
         h = Brain(use_yolo=weights is not None, weights=weights, keys=game_keys(s), stop_event=stop,
                   potion_key=s["potion_key"] or None, characters=s.get("characters"), controller=c)
-        h.skill_only = bool(prof.get("skill_only") and prof.get("skill"))
+        h.skill_only = only_skill(s)
         apply_cc(h, s)
         apply_range(h, s)
         h.until_level = int(s.get("until_level") or 0) or None
@@ -775,6 +772,8 @@ def run_headless(minutes, profile=None, hunt_map=None):
     import os
     from hunt import Tee
     s = load_settings()
+    if config.UNREADABLE:
+        sys.exit(f"[app] {config.UNREADABLE}")
     if profile:
         use_class(s, profile)
     logs = ROOT / "logs"
@@ -859,6 +858,8 @@ if __name__ == "__main__":
         CC_OVERRIDE.update({"every_minutes": float(cc_every_arg)} if cc_every_arg is not None else {})
     if profile_arg:
         load_settings()
+        if config.UNREADABLE:
+            sys.exit(f"[app] {config.UNREADABLE}")
         named = find_profile(profile_arg)
         if named:
             use_profile(named)                  # a named profile: all its settings

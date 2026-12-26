@@ -6,14 +6,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bot"))           # the bot's modules
 import abilities                                                           # noqa: E402
+import files                                                               # noqa: E402
 import session                                                             # noqa: E402
+from weapon_reach import MELEE, range_of                                   # noqa: E402,F401
 
 SETTINGS = ROOT / "settings.json"
 RUNS = ROOT / "runs/detect/runs"
 DEFAULTS = {
     "keys": {"attack": "ctrl", "pickup": "z", "jump": "space"},
     # per class: skill key (blank = never use a skill), chair key (blank = none), and
-    # skill_only = attack only with the skill and rest when MP runs out (later, for the mage)
+    # skill_only = attack only with the skill and rest when MP runs out (a mage always does: only_skill)
     "change_channel": {"when_players": False, "every_minutes": 0},   # 0 = no timed changes
     "ignore_monsters": ["evil_eye", "copper_drake"],  # kinds the model mistakes things for (maple9 sees
                                                     # "copper_drake" over the minimap corner)
@@ -56,6 +58,8 @@ DEFAULTS = {
 # "_profiles" and the active one's name under "_active".
 PROFILE_STORE = {}            # name -> settings dict
 ACTIVE_PROFILE = None
+UNREADABLE = ""               # why settings.json couldn't be read, "" if it could. Nothing is saved then:
+                              # the defaults in use would go over every profile, key and the webhook
 
 
 def _with_defaults(s):
@@ -74,12 +78,15 @@ def _plain(s):
 
 def load_settings():
     """The active profile's settings (DEFAULTS filled in). Settings from before named profiles
-    become one profile, named after the class they were set up for."""
-    global PROFILE_STORE, ACTIVE_PROFILE
+    become one profile, named after the class they were set up for. A file that can't be read
+    (locked, or a slip in an edit by hand): the defaults, and UNREADABLE says why."""
+    global PROFILE_STORE, ACTIVE_PROFILE, UNREADABLE
+    raw, UNREADABLE = {}, ""
     try:
-        raw = json.loads(SETTINGS.read_text())
-    except (OSError, ValueError):
-        raw = {}
+        raw = files.load_json(SETTINGS)
+    except (OSError, ValueError) as e:
+        UNREADABLE = f"{SETTINGS.name} can't be read, so these are the default settings and nothing is saved. " \
+                     f"Fix the file and start the app again. ({e})"
     store = raw.get("_profiles") if isinstance(raw.get("_profiles"), dict) else {}
     active = raw.get("_active")
     flat = _plain(raw)
@@ -101,14 +108,18 @@ def load_settings():
 
 
 def write_settings(s):
-    """Save the active profile's settings `s` (and keep every other profile)."""
+    """Save the active profile's settings `s` (and keep every other profile). False: not saved, the
+    file that's there couldn't be read (UNREADABLE)."""
+    global UNREADABLE
     PROFILE_STORE[ACTIVE_PROFILE] = json.loads(json.dumps(_plain(s)))
     out = dict(_plain(s))
     out["_active"] = ACTIVE_PROFILE
     out["_profiles"] = PROFILE_STORE
-    tmp = SETTINGS.with_suffix(".tmp")
-    tmp.write_text(json.dumps(out, indent=1))
-    tmp.replace(SETTINGS)                     # (never a half-written settings file)
+    if UNREADABLE and SETTINGS.exists():
+        return False
+    files.write_json(SETTINGS, out)
+    UNREADABLE = ""
+    return True
 
 
 def profile_names():
@@ -131,8 +142,6 @@ def find_profile(name):
 
 
 PROFILES = ("swordsman", "mage")
-MELEE = ("swordsman",)        # classes whose weapon says how far they hit; the others: a number of px
-SPELL_RANGE = 200             # px, for those until one is set (a guess: nobody has played a mage yet)
 
 
 def profile_opts(s, name=None):
@@ -143,14 +152,10 @@ def profile_opts(s, name=None):
     return p
 
 
-def range_of(s, cls):
-    """The attack range of class `cls`: "auto" (its weapon's) or px. Every class keeps its own; the
-    one of the class in use is s["attack_range"], which is what the bot reads."""
-    now = cls == (s.get("profile") or "swordsman")
-    rng = s.get("attack_range") if now else s.get("profiles", {}).get(cls, {}).get("range")
-    if str(rng).strip().lower() in ("auto", "", "none"):
-        return "auto" if cls in MELEE else SPELL_RANGE
-    return rng
+def only_skill(s):
+    """Attack with the skill alone and rest when MP runs out? Ticked, or a mage (its normal hits do next to nothing)."""
+    p = profile_opts(s)
+    return bool(p.get("skill") and (p.get("skill_only") or (s.get("profile") or "swordsman") not in MELEE))
 
 
 def use_class(s, cls):

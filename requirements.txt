@@ -4,6 +4,6 @@ numpy
 mss
 rapidocr-onnxruntime
 interception-python
+pywin32
 pillow
 requests
-customtkinter>=6.0.0

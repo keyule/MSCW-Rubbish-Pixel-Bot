@@ -17,6 +17,9 @@ DATA = ROOT.parent / "Data"
 # weapon kind per character profile when not set (swordsmen: the shortest sword, so the reach is
 # never over-estimated whichever sword it is)
 PROFILE_WEAPON = {"swordsman": "swordOS", "warrior": "swordOS", "beginner": "swordOS"}
+MELEE = ("swordsman",)        # classes whose weapon says how far they hit; the others: a number of px
+SPELL_RANGE = 300             # px, for those until one is set (a new mage's bolt, Mushroom Garden 12-26: cast
+                              # from up to 340 px it landed within a second, from 360 it fell short)
 MARGIN = 6            # px kept back from the exact edge (the detector's boxes wobble a few px)
 HALF_BODY = 18        # px from a snail-sized monster's edge to its middle
 
@@ -59,6 +62,16 @@ def distance(kind):
     """Screen px between our middle and a snail-sized monster's at which every swing hits, or None."""
     r = reach(kind)
     return r["far"] + HALF_BODY if r else None
+
+
+def range_of(s, cls):
+    """The attack range of class `cls` in the settings: "auto" (its weapon's) or px. Every class keeps
+    its own; the one of the class in use is s["attack_range"], which is what the main hunt reads."""
+    now = cls == (s.get("profile") or "swordsman")
+    rng = s.get("attack_range") if now else s.get("profiles", {}).get(cls, {}).get("range")
+    if str(rng).strip().lower() in ("auto", "", "none"):
+        return "auto" if cls in MELEE else SPELL_RANGE
+    return rng
 
 
 def weapon_for(setting, profile):

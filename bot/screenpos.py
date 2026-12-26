@@ -153,7 +153,9 @@ class Tracker:
             except Exception as e:             # (a grab failing during a map change, say)
                 self.latest = None
                 self.reset()
-                self.log(f"[screenpos] {type(e).__name__}: {e} - starting over")
+                if str(e) != getattr(self, "_last_err", None):      # (once: a closed game fails on and on)
+                    self.log(f"[screenpos] {type(e).__name__}: {e} - starting over")
+                    self._last_err = str(e)
                 time.sleep(0.5)
 
     def _tick(self):

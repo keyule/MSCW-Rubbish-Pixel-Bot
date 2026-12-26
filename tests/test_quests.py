@@ -10,6 +10,8 @@ import numpy as np
 import fake                                                                # noqa: F401
 from fake import get21
 
+import abilities                                                           # noqa: E402
+
 FRAME = np.zeros((807, 1382, 3), np.uint8)
 AMHERST, FIELD, SPLIT = "000001010", "000001000", "000000050"
 
@@ -55,6 +57,149 @@ class QuestHelper(Patched):
         while reader.last is get21.QuestReader.NOTHING and time.perf_counter() < end:
             time.sleep(0.02)
         self.assertEqual(reader.last, {"counts": seen})
+
+
+class Counting(Patched):
+    """Hunting for a quest until the Quest Helper has shown it done - on three readings, not one."""
+
+    def helper(self, *readings):
+        """The Quest Helper reads these, one after the other; the last one from then on."""
+        left, self.asked = [{"lines": lines, "counts": counts} for lines, counts in readings], 0
+
+        def read(run):
+            self.asked += 1
+            return left.pop(0) if len(left) > 1 else {**left[0]}
+        self.patch(get21, "read_helper", read)
+
+    def test_one_misread_is_not_done(self):
+        sure = get21.SureCounts()
+        for have in (1, 10, 1, 2, 10, 10, 3, 4):
+            sure.add({}, {"shell": have})
+        self.assertEqual(sure.best, {"shell": 3})
+
+    def test_a_line_missed_does_not_undo_it(self):
+        sure = get21.SureCounts()
+        for counts in ({"shell": 10}, {"shell": 10}, {}, {"shell": 10}, {}, {"shell": 1}):
+            sure.add({}, counts)
+        self.assertEqual(sure.best, {"shell": 10})
+
+    def test_the_same_reading_twice_is_one(self):
+        sure, reading = get21.SureCounts(), {}
+        for _ in range(5):
+            sure.add(reading, {"shell": 10})
+        self.assertEqual(sure.best, {})
+
+    def mai(self, blue):
+        return ["Mai's Training"], [(blue, 10, "Blue Snail"), (10, 10, "Shroom"), (5, 5, "Red Snail")]
+
+    def stage(self, stage, hunt):
+        self.patch(get21, "time", types.SimpleNamespace(sleep=lambda s: None, time=time.time))
+        self.patch(get21.character, "read_level", lambda f: 5)
+        self.patch(get21, "retick_quests", lambda *a: None)
+        self.patch(get21, "hunt_mobs", hunt)
+        self.patch(get21, "talk_to_each", lambda name: lambda run, mid: self.did.append(name) or True)
+        self.patch(get21, "get_mai_final", lambda run, mid: True)
+        self.patch(get21, "go", lambda run, mid, to: True)
+        self.did = []
+        run = types.SimpleNamespace(c=types.SimpleNamespace(vision=types.SimpleNamespace(frame=lambda: FRAME)),
+                                    log=lambda *x: None, stopped=lambda: False)
+        return stage(run, SPLIT)
+
+    def test_mais_training_with_a_misread(self):
+        looks = []
+
+        def hunt(run, until, **k):
+            while not until():
+                looks.append(1)
+            return True
+        # (six looks before the hunt: Lucas's reply, is it listed, which one, and three times: done already?)
+        self.helper(*[self.mai(1)] * 6, self.mai(10), self.mai(2), self.mai(3), self.mai(10))
+        self.assertTrue(self.stage(get21.split_road_back, hunt))
+        self.assertGreaterEqual(len(looks), 4)
+        self.assertEqual(self.did, ["Mai"])
+
+    def test_mais_training_done_before_a_restart(self):
+        self.helper(self.mai(10))
+        self.assertTrue(self.stage(get21.split_road_back, lambda *a, **k: self.fail("nothing left to hunt")))
+        self.assertEqual(self.did, ["Mai"])
+
+    def test_the_field_quests_with_a_misread(self):
+        field = lambda shells: (["Mai's Final Training", "Biggs's Collection"],
+                                [(shells, 10, "Blue Snail Shell"), (1, 1, "Orange Mushroom Cap"), (1, 1, "Orange Mushroom")])
+        left = []
+
+        def hunt(run, until, **k):
+            self.helper(field(1), field(10), field(2), field(9), field(10))
+            while not until():
+                pass
+            left.append(self.asked)
+            return False                                         # (the rest of the stage is not what this is about)
+        self.helper(field(1))
+        self.assertFalse(self.stage(get21.mai_final, hunt))
+        self.assertEqual(left, [7])                              # (done with the third 10 in a row)
+
+
+class Loading(Patched):
+    """A loading screen has neither a minimap nor a title: where() raises."""
+
+    def setUp(self):
+        self.t = 0.0
+        self.patch(get21, "time", types.SimpleNamespace(sleep=self.sleep, time=lambda: self.t))
+        self.run_ = types.SimpleNamespace(stopped=lambda: False)
+
+    def sleep(self, s):
+        self.t += s
+
+    def shows(self, since, mid=SPLIT):
+        def where():
+            if self.t < since:
+                raise RuntimeError("can't see the minimap")
+            return mid, "a map"
+        self.patch(get21, "where", where)
+
+    def test_it_waits_for_the_map(self):
+        self.shows(6)
+        self.assertEqual(get21._where_soon(self.run_), (SPLIT, "a map"))
+
+    def test_not_for_ever_and_not_after_stop(self):
+        self.shows(999)
+        self.assertEqual(get21._where_soon(self.run_), (None, None))
+        self.assertLess(self.t, 20)
+        self.t, self.run_.stopped = 0.0, lambda: True
+        self.assertEqual(get21._where_soon(self.run_), (None, None))
+        self.assertLess(self.t, 1)
+
+    def test_the_ship_to_lith_harbor(self):
+        """(The crossing's black screen ended the run with an error.)"""
+        self.shows(20, get21.LITH_HARBOR)
+        page = iter((True, True, False))                         # Shanks's chat: open, its YES page, closed
+        found = {"npc_endchat": lambda: next(page), "npc_yes": lambda: None}
+        f = types.SimpleNamespace(frame=lambda: FRAME, minimap=1)
+        c = types.SimpleNamespace(vision=f, keys={}, tap=lambda key: None, check_stop=lambda: None)
+        yes = iter([(5, 5)])
+        found["npc_yes"] = lambda: next(yes, None)
+        for name, new in (("ui_find", lambda frame, name, *a: found[name]()), ("has_quest", lambda *a: False),
+                          ("go", lambda *a: True), ("npc", lambda *a: {"x": 0, "y": 0}), ("park_mouse", lambda c: None)):
+            self.patch(get21, name, new)
+        self.patch(get21.character, "read_level", lambda frame: 10)
+        self.run_ = types.SimpleNamespace(c=c, log=lambda *x: None, shot=lambda name: None, stopped=lambda: False,
+                                          nav=lambda: (None, None), goto=lambda *a, **k: True)
+        self.assertTrue(get21.shanks_sail(self.run_, "000000060"))
+        self.assertGreater(self.t, 20)
+
+
+class LevelUps(Patched):
+    def test_no_stat_points_are_added(self):
+        """The user puts them in themselves (12-26: a mage must not get STR)."""
+        levels, opened, run = iter([3, 3, 4, 5, 6]), [], types.SimpleNamespace(
+            log=print, level=None, c=types.SimpleNamespace(release_all=lambda: None, vision=types.SimpleNamespace(frame=lambda: FRAME)))
+        self.patch(get21.character, "read_level", lambda f: next(levels))
+        self.patch(abilities, "spend", lambda *a, **k: opened.append(1))
+        self.patch(get21, "hunt_mobs", lambda run, until: any(until() for _ in range(4)))
+        self.assertTrue(get21.train_to(6)(run, "000000042"))
+        self.assertEqual((run.level, opened), (6, []))
+        with open(get21.__file__, encoding="utf-8") as f:
+            self.assertNotIn("abilities", f.read())
 
 
 class Ticks(unittest.TestCase):
@@ -169,6 +314,132 @@ class Stage(Patched):
     def test_biggs_then_the_field(self):
         self.assertEqual(self.play(get21.biggs_then_field, SPLIT, rests=2, rest_to=FIELD),
                          "->Southperry Biggs ->field | ->field | ->field")
+
+
+class PickingAJob(Patched):
+    """After Lith Harbor (stage 13): the job picked on the app's page (stage 14), from wherever it is."""
+    LITH, ELLINIA, PERION, HENESYS, GARDEN = "010000000", "010002000", "010004000", "010001000", "010001021"
+
+    def start(self, mid, beginner, stage=13, finished=13, job=None):
+        """Press Start there: what it did, in order."""
+        did, now = [], [mid]
+        self.addCleanup(get21.use_job, get21.load_job())
+        self.patch(get21, "load_job", lambda: job)
+        self.at = {"stage": stage, "finished": finished}
+
+        def save(n, name=None, finished=False):
+            self.at.update({"stage": n, **({"finished": n} if finished else {})})
+
+        def stage(name, to):
+            def do(run, mid):
+                did.append(name)
+                now[0] = to or now[0]
+                return True
+            return do
+
+        def walk(to, **k):
+            did.append(f"walk to {to}")
+            now[0] = to
+            return True
+        run = types.SimpleNamespace(stopped=lambda: len(did) > 6, det=None, fighter=None)
+        c = types.SimpleNamespace(keys={}, vision=types.SimpleNamespace(frame=lambda: FRAME), release_all=lambda: None)
+        stages = [dict(s) for s in get21.STAGES]
+        town = {"warrior": self.PERION, "mage": self.ELLINIA}.get(job)
+        for n, name, to in ((13, "Lith Harbor", town), (14, "job", self.HENESYS), (15, "garden", None)):
+            stages[n - 1]["do"] = stage(name, to)
+        for name, value in (("STAGES", stages), ("Run", lambda *a: run), ("_install_explorer", lambda: None),
+                            ("set_character", lambda n: None), ("current_character", lambda: "A"),
+                            ("check_dead", lambda r: None), ("heal_in_town", lambda r: None),
+                            ("_where_soon", lambda r: (now[0], "a town")), ("save_progress", save),
+                            ("load_progress", lambda who=None: self.at["stage"]),
+                            ("load_finished", lambda who=None: self.at["finished"]), ("_is_beginner", lambda c: beginner)):
+            self.patch(get21, name, value)
+        self.patch(__import__("capture"), "read_character_name", lambda f: ("A",))
+        self.patch(get21, "time", types.SimpleNamespace(time=lambda: 0.0, sleep=lambda s: None))
+        self.patch(get21.travel, "travel", walk)
+        self.patch(get21.travel, "plan", lambda a, b: ["a map"])
+        get21._run(c, lambda *a: None, None)
+        return did
+
+    def test_from_lith_harbor_to_the_garden(self):
+        for job in get21.JOBS:
+            self.assertEqual(self.start(self.LITH, True, stage=12, finished=12, job=job), ["Lith Harbor", "job", "garden"])
+
+    def test_none_picked_it_stays_in_lith_harbor(self):
+        self.assertEqual(self.start(self.LITH, True, stage=12, finished=12), ["Lith Harbor"])
+        self.assertEqual((self.at["stage"], self.at["finished"]), (13, 13))
+        for town in (self.LITH, self.ELLINIA, self.HENESYS):
+            for beginner in (True, None):                                  # (None: the job can't be read)
+                self.assertEqual(self.start(town, beginner), [], town)
+
+    def test_picked_after_it_stopped_there(self):
+        """12-26: Lith Harbor was finished before there was anything to pick."""
+        self.assertEqual(self.start(self.LITH, True, job="mage"), ["Lith Harbor", "job", "garden"])
+        self.assertEqual(self.start(self.ELLINIA, True, job="mage"), ["job", "garden"])
+        self.assertEqual(self.start(self.HENESYS, True, job="mage"), [f"walk to {self.ELLINIA}", "job", "garden"])
+
+    def test_another_job_picked_halfway(self):
+        self.assertEqual(self.start(self.PERION, True, stage=14, job="mage"), [f"walk to {self.ELLINIA}", "job", "garden"])
+        self.assertEqual(self.start(self.LITH, True, stage=14, job="mage"), ["Lith Harbor", "job", "garden"])
+
+    def test_with_a_job_it_goes_on_to_the_garden(self):
+        for job in (None, "warrior", "mage"):
+            for stage in (13, 14):
+                with self.subTest(picked=job, stage=stage):
+                    self.assertEqual(self.start(self.LITH, False, stage, job=job), [f"walk to {self.GARDEN}", "garden"])
+                    self.assertEqual(self.start(self.HENESYS, False, stage, job=job), ["garden"])
+                    for town in (self.ELLINIA, self.PERION):               # (only the cab is left there)
+                        self.assertEqual(self.start(town, False, stage, job=job), ["job", "garden"])
+
+    def lith(self, job, beginner=True):
+        """The end of Lith Harbor: the taxis taken."""
+        rides = []
+        for name, value in (("taxi", lambda run, mid, who, to: rides.append((who, to)) or True), ("load_job", lambda: job),
+                            ("_map_now", lambda: (self.LITH, "Lith Harbor")), ("_is_beginner", lambda c: beginner),
+                            ("_steps", lambda stage: {"quests", "scroll"})):
+            self.patch(get21, name, value)
+        run = types.SimpleNamespace(c=None, log=print, fighter=types.SimpleNamespace(log=None))
+        self.assertTrue(get21.lith_harbor(run, self.LITH))
+        return rides
+
+    def test_the_taxi_out_of_lith_harbor(self):
+        self.assertEqual(self.lith("warrior"), [("Phil", "perion")])
+        self.assertEqual(self.lith("mage"), [("Phil", "ellinia")])
+        self.assertEqual(self.lith(None), [])
+        self.assertEqual(self.lith("mage", beginner=False), [])
+
+    def test_the_job_itself(self):
+        """Stage 14, the walking and talking replaced by notes of what was done."""
+        did, me = [], {}
+        note = lambda what, ok=True, **after: lambda *a, **k: did.append(what) or me.update(after) or ok
+        where = {}
+        for name, value in (("_is_beginner", lambda c: me["beginner"]), ("_map_now", lambda: (where["map"], "")),
+                            ("enter_indoor", note("in")), ("has_quest", lambda run, *w: False), ("_steps", lambda s: set()),
+                            ("_step_done", lambda *a: None), ("go", note("walk"))):
+            self.patch(get21, name, value)
+        run = types.SimpleNamespace(c=None, log=lambda *a: None, fighter=types.SimpleNamespace(log=None),
+                                    talk_to=lambda mid, who, **k: did.append(who) or "accepted")
+        for j in get21.JOBS.values():
+            self.addCleanup(j.update, leave=j["leave"])
+            j["leave"] = note("out")
+
+        def play(mid, beginner=True, learns=True, cab=True):
+            did.clear()
+            me["beginner"], where["map"] = beginner, mid
+            self.patch(get21, "ask_for_job", lambda run, who, at, click: did.append(who) or me.update(beginner=not learns))
+            self.patch(get21, "taxi", note("cab", cab))
+            return get21.first_job(run, mid), " ".join(did)
+        wizard, chief = "Grendel the Really Old", "Dances with Balrog"
+        self.assertEqual(play(self.ELLINIA), (True, f"in {wizard} out cab"))
+        self.assertEqual(play(self.PERION), (True, f"Ayan Silas Irons in {chief} out cab"))
+        self.assertEqual(play(get21.LIBRARY), (True, f"{wizard} out cab"), "started again in there")
+        self.assertEqual(play(self.ELLINIA, beginner=False), (True, "cab"))
+        self.assertEqual(play(self.ELLINIA, cab=False), (True, f"in {wizard} out cab walk"))
+        self.assertEqual(play(self.ELLINIA, learns=False), (False, f"in {wizard} out"))
+
+    def test_dying_on_the_way_to_the_garden(self):
+        """Revived in a town with stage 15 started: back to the garden, whatever the job says."""
+        self.assertEqual(self.start(self.ELLINIA, None, stage=15, finished=14), [f"walk to {self.GARDEN}", "garden"])
 
 
 class WhichStage(unittest.TestCase):

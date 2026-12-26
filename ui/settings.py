@@ -4,9 +4,7 @@ import time
 import tkinter as tk
 from datetime import datetime
 
-import customtkinter as ctk
-
-from ui import config
+from ui import config, widgets
 from ui import theme as t
 
 
@@ -90,9 +88,8 @@ class SettingsPage:
             def moved(v):
                 shown.configure(text=f"{int(v)}%")
                 self.changed()
-            ctk.CTkSlider(box, from_=5, to=95, number_of_steps=90, variable=var, command=moved, width=150, height=16,
-                          button_color=t.SPARK, button_hover_color=t.EMBER, progress_color=t.DIM, fg_color=t.BORDER
-                          ).pack(side="left")
+            widgets.Slider(box, variable=var, low=5, high=95, command=moved, button_color=t.SPARK, hover_color=t.EMBER,
+                           progress_color=t.DIM, fg_color=t.BORDER).pack(side="left")
             shown.pack(side="left")
             return box
         rows.add(text, make)
@@ -132,8 +129,10 @@ class SettingsPage:
 
     def store(self):
         """Write self.s to disk (what's in it is right already)."""
-        config.write_settings(self.s)
-        self.say(f"Saved {datetime.now():%H:%M:%S}")
+        if config.write_settings(self.s):
+            self.say(f"Saved {datetime.now():%H:%M:%S}")
+        else:
+            self.say(config.UNREADABLE, error=True, stay=True)
 
     def read_fields(self):
         """(every setting on the pages, None) or (None, what's wrong)."""
@@ -203,10 +202,9 @@ class SettingsPage:
             self.register_hotkeys()
         h = self.hunter
         if h is not None:                      # apply to the running bot too
-            h.c.keys.update(config.game_keys(self.s))
+            h.c.keys.update({**config.game_keys(self.s), **getattr(h, "own_keys", {})})   # (the character's own win)
             h.c.skill_off = False                # (re-check the new skill key)
-            p = config.profile_opts(self.s)
-            h.skill_only = bool(p.get("skill_only") and p.get("skill"))
+            h.skill_only = config.only_skill(self.s)
             h.potion_key = self.s["potion_key"] or None
             config.apply_cc(h, self.s)
             config.apply_range(h, self.s)

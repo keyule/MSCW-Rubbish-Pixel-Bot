@@ -390,8 +390,8 @@ class TrainingPage:
                 "monsters are weak.",
         "clear": "Fights every monster it meets and walks each floor to the end before moving on. Fewer hits from "
                  "monsters left behind.",
-        "stay": "Fights only on the floors you click below, in that order. None clicked: the floor it starts on. "
-                "Knocked off, it fights its way back.",
+        "stay": "Fights only on the floors you click below, in that order. Moves on 1 second after the last kill, or "
+                "after 45 seconds. None clicked: the floor it starts on. Knocked off, it fights its way back.",
         "off": "No rounds: goes wherever it sees monsters.",
     }
     ROT_FOLLOW = "The map the bot is on"

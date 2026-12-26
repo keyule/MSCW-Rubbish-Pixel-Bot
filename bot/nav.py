@@ -11,6 +11,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+import files
 from capture import map_slug, read_map_title
 
 LAYOUTS = Path(__file__).resolve().parents[1] / "layouts"
@@ -46,7 +47,7 @@ class Layout:
     def __init__(self, key):
         self.key = key
         self.path = LAYOUTS / f"{key}.json"
-        data = json.loads(self.path.read_text()) if self.path.exists() else {}
+        data = files.learned(self.path)
         self.climbables = data.get("climbables", [])   # {"x", "bottom", "top"}
         self.scale = data.get("scale")                 # screen px per minimap px on this map
         self.dot_offset = data.get("dot_offset")       # dot height above the surface stood on
@@ -63,11 +64,13 @@ class Layout:
 
     def save(self):
         LAYOUTS.mkdir(exist_ok=True)
-        self.path.write_text(json.dumps(
-            {"scale": self.scale, "dot_offset": self.dot_offset, "climbables": self.climbables,
-             "dead_ends": self.dead_ends, "bad_moves": self.bad_moves,
-             "minimap_size": self.minimap_size, "map_dx": self.map_dx,
-             "map_dx_n": self.map_dx_n}, indent=1))
+        try:
+            files.write_json(self.path, {
+                "scale": self.scale, "dot_offset": self.dot_offset, "climbables": self.climbables,
+                "dead_ends": self.dead_ends, "bad_moves": self.bad_moves,
+                "minimap_size": self.minimap_size, "map_dx": self.map_dx, "map_dx_n": self.map_dx_n})
+        except OSError as e:                         # (locked for now: the next save has it all again)
+            print(f"[map] couldn't save {self.path.name}: {e}")
 
     def add_climbable(self, x, bottom, top, reach=0.0, seen=False, top_known=True, source=None):
         """Record a rope/ladder. reach = how far (minimap px) its bottom end hangs above
@@ -95,6 +98,18 @@ class Layout:
         return [c for c in self.climbables if abs(c["bottom"] - y) <= tol]
 
 
+def map_scale(layout, tf):
+    """Screen px per minimap px: the game data's where there is some. (Measured from one jump, read in whole px, it
+    came out 24% too big on five maps: on A Hill West of Henesys the bot hung at the end of a rope, seeing no jump
+    off it, 12-26.)"""
+    if tf is None:
+        return layout.scale or SCREEN_PER_MM
+    if layout.scale and abs(layout.scale - tf.k) > 0.5:
+        print(f"[map] {layout.scale} screen px per minimap px was measured here before - it's {tf.k}")
+    layout.scale = float(tf.k)
+    return layout.scale
+
+
 def map_geometry(wz, tf):
     """Walls (stacked pieces joined: [(x, top, bottom)]) and floor pieces [(x0, y0, x1, y1)]
     in minimap px at grass level, for the controller's wall-height check and random hops."""
@@ -115,6 +130,25 @@ def map_geometry(wz, tf):
         walls.append((x, top, bot))
     floors = [(tf.x(f[3]), tf.y(f[4]), tf.x(f[5]), tf.y(f[6])) for f in wz["footholds"] if f[5] > f[3]]
     return walls, floors
+
+
+class NoMinimap(RuntimeError):
+    """No minimap on screen: a map still loading, or something in front of it."""
+
+
+def navigator(c, wait=10.0):
+    """A Navigator, waiting up to `wait` s for the minimap to show: after a portal or a revive it
+    is still fading in, and a tooltip or the pointer can hide it. NoMinimap if it doesn't."""
+    end = time.time() + wait
+    while True:
+        try:
+            return Navigator(c)
+        except NoMinimap:
+            if time.time() >= end:
+                raise
+        if hasattr(c, "check_stop"):
+            c.check_stop()
+        time.sleep(0.5)
 
 
 class Navigator:
@@ -210,7 +244,7 @@ class Navigator:
             # exact portal spots (and full-map coordinates on scrolling maps)
             self.portals = [(self.wz_tf.x(p["x"]), self.wz_tf.y(p["y"])) for p in self.wz["portals"]
                             if p["type"] != 0]
-        self.scale = self.layout.scale or SCREEN_PER_MM
+        self.scale = map_scale(self.layout, self.wz_tf)
         self.v.map_dx = (self.layout.map_dx or 0.0) if self.wz else 0.0
         # exact x from the screen (screenpos.py): the game data's scale where there is some
         try:
@@ -272,8 +306,10 @@ class Navigator:
                 print(f"[map] {f.name} -> {self.map_key}{rest}")
 
     def _size(self):
-        x0, y0, x1, y1 = self.v.minimap
-        return [x1 - x0, y1 - y0]
+        mm = self.v.minimap
+        if mm is None:
+            raise NoMinimap("can't see the minimap - is it hidden, or a window covering the game?")
+        return [mm[2] - mm[0], mm[3] - mm[1]]
 
     def _check_same_map(self, key):
         """Map identity = its name *and* its minimap's size. OCR wobbles on the end of a name
@@ -314,8 +350,8 @@ class Navigator:
         return key
 
     def _map_key(self):
-        x0, y0, x1, y1 = self.v.minimap
-        return f"map_{x1 - x0}x{y1 - y0}"
+        w, h = self._size()
+        return f"map_{w}x{h}"
 
     def map_changed(self, persist=3.0):
         """True once the minimap has been missing (loading screen) or showed a different map
@@ -340,6 +376,18 @@ class Navigator:
         # refuse to hold Up at a rope 13 px from a hidden portal (The Forest South of Ellinia)
         guard = PORTAL_GUARD_EXACT if getattr(self, "wz", None) else PORTAL_GUARD
         return any(abs(px - x) <= guard and abs(py - y) <= 10 for px, py in self.portals)
+
+    def up_room(self, x, y, x0, x1):
+        """(lo, hi): how far around the portal at (x, y) we can walk about with Up held, on a floor
+        from x0 to x1: not past its ends, and not up to a rope or another portal (Up would grab
+        that, or take us through)."""
+        inside = [c["x"] for c in self.layout.climbables if c["top"] < y - 0.5 and c["bottom"] > y - 3.0]
+        inside += [self.wz_tf.x(p["x"]) for p in (self.wz or {}).get("portals", [])
+                   if p["type"] != 0 and p["to_map"] != 999999999 and abs(self.wz_tf.y(p["y"]) - y) <= 6
+                   and abs(self.wz_tf.x(p["x"]) - x) > 0.3]
+        lo = max([x0] + [v + 0.8 for v in inside if v <= x])
+        hi = min([x1] + [v - 0.8 for v in inside if v > x])
+        return lo, hi
 
     def _climb_until_stop(self, key="up", settle=0.35, timeout=8.0):
         """Hold key until the vertical position stops changing. Returns final pos."""
@@ -600,7 +648,9 @@ class Navigator:
         if not pos:
             return None
         for c in self.layout.climbables:
-            if abs(pos[0] - c["x"]) <= 1.5 and c["top"] + 0.5 < pos[1] < c["bottom"] - 0.5:
+            # (one that ends in mid-air: we hang there at its very top too)
+            top = c["top"] + (0.5 if c.get("top_exit", True) else -1.5)
+            if abs(pos[0] - c["x"]) <= 1.5 and top < pos[1] < c["bottom"] - 0.5:
                 return c
         return None
 
@@ -628,6 +678,34 @@ class Navigator:
         after = self._climb_until_stop()
         return bool(after and after[1] < p[1] - 0.5)
 
+    def rope_top_at(self, p):
+        """The rope or ladder with its top (somewhere to stand) right where we are, or None."""
+        return next((c for c in self.layout.climbables if c.get("top_exit", True) and abs(p[0] - c["x"]) <= 1.6
+                     and -1.0 <= p[1] - c["top"] <= 3.0), None)
+
+    def hangs_under(self, p, level):
+        """Hanging just under the top of a rope, by the height: it reads as standing on the floor there
+        (level = that floor's height). Standing there reads within 0.2 px of it, hanging 0.4 to 2 px lower."""
+        return bool(self.rope_top_at(p) and self.v.exact() and 0.3 <= p[1] - level <= 3.0)
+
+    def climb_last_bit(self, level=None, longest=0.5):
+        """Up for a moment, until we're on the floor at the rope's top. False if we mustn't (a portal)."""
+        p = self.pos()
+        if p is None or self.near_portal(*p):
+            return False
+        self.c.down("up")
+        try:
+            end = time.time() + longest
+            while time.time() < end:
+                time.sleep(0.03)
+                p = self.pos()
+                if level is not None and p and p[1] <= level + 0.1:
+                    time.sleep(0.05)
+                    break
+        finally:
+            self.c.up("up")
+        return True
+
     def hang_on(self, x, bounds=None, climb_for=0.5):
         """Grab the rope/ladder at x and stop part-way up (safe from ground monsters)."""
         for side in (1, -1):
@@ -637,16 +715,40 @@ class Navigator:
                 return True
         return False
 
-    def rope_chain(self, xs, bounds=None, log=print):
+    def climb_to(self, y=None, timeout=6.0):
+        """On a rope: go up or down it to height y and hang there (None: up to its top). Returns the position."""
+        p = self.pos()
+        if y is None or p is None:
+            return self._climb_until_stop()
+        key, other, sign = ("up", "down", 1) if p[1] > y else ("down", "up", -1)
+        self.c.up(other)
+        last, moved, end = p, time.time(), time.time() + timeout
+        try:
+            while time.time() < end and time.time() - moved < 0.8:       # (0.8 s on the spot: not on a rope, or its end)
+                self.c.down(key)
+                time.sleep(0.01)
+                p = self.pos()
+                if p and sign * (p[1] - y) <= 0.5:         # (readings are ~0.1 s old: 0.7 px of climbing)
+                    break
+                if p and abs(p[1] - last[1]) >= 0.5:
+                    last, moved = p, time.time()
+        finally:
+            self.c.up(key)
+        time.sleep(0.12)
+        return self.pos()
+
+    def rope_chain(self, xs, bounds=None, log=print, to=None):
         """Climb the rope at xs[0], then jump from rope to rope (xs[1], ...) and climb the last
-        one to its top. Ropes that end in mid-air (game data uf=0) are laid out like this as a
+        one. Ropes that end in mid-air (game data uf=0) are laid out like this as a
         way up. Jumping off a rope = direction + jump; holding Up in the air grabs the next one.
-        Up is pressed only once clear of the rope we left, or it would grab that one again."""
-        if not self.climb_at(xs[0], bounds=bounds):
+        Up is pressed only once clear of the rope we left, or it would grab that one again.
+        to: how high to climb each (None = its top)."""
+        to = to or [None] * len(xs)
+        if not (self.jump_grab(xs[0], bounds, log=log, to=to[0]) or self.climb_at(xs[0], bounds=bounds, to=to[0])):
             log(f"  couldn't grab the first rope at x={xs[0]:.1f}")
             return False
         jump = self.c.keys["jump"]
-        for a, b in zip(xs, xs[1:]):
+        for a, b, y in zip(xs, xs[1:], to[1:]):
             d = "right" if b > a else "left"
             p0 = self.pos()
             if p0 is None:
@@ -694,7 +796,12 @@ class Navigator:
                 log(f"  missed the rope at x={b:.1f} (jumping from {a:.1f}, at y={p0[1]:.1f}): got as far as "
                     f"x={far[1] if far else '?'} at {far[0] if far else '?'} s; path {trace[:: max(1, len(trace) // 12)]}")
                 return False
-            self._climb_until_stop()                    # (presses Up itself)
+            log(f"  caught the rope at x={b:.1f} from {a:.1f}")
+            self.climb_to(y)                            # (presses Up itself)
+        p = self.pos()
+        if to[-1] is not None and p is not None and abs(p[1] - to[-1]) > 2.0:
+            log(f"  not up at {to[-1]:.1f} on the rope at x={xs[-1]:.1f} (at {p[0]:.1f}, {p[1]:.1f})")
+            return False
         return True
 
     # ---- jumping onto a rope from the side --------------------------------------------------
@@ -707,15 +814,17 @@ class Navigator:
                             # off its mapped spot - Perion's ropes were 1.5-1.8 off, and jumping
                             # 34 px short passed under ropes that were really closer
     JG_RUNUP_PX = 25        # screen px of walking before that, to be at full speed
-    JG_MAX_REACH_PX = 55    # rope foot higher than this above the floor: not this way
+    JG_MAX_REACH_PX = 75    # rope foot higher than this above the floor: not this way (the jump's top is at
+                            # ~79; feet 52 up were caught 85 times out of 86)
+    JG_NEAR = 2.5           # minimap px: farther than this from the rope's mapped spot, it isn't that rope
     JG_GIVE_UP = 2          # misses on a rope (with no catch) before it's not tried that way
 
     def jump_grab_rope(self, x):
         """The mapped rope/ladder at x that jump_grab can catch, or None."""
         best = None
         for c in self.layout.climbables:
-            if abs(c["x"] - x) > 1.5 or c.get("dead"):
-                continue
+            if abs(c["x"] - x) > 1.5 or (c.get("dead") and c.get("top_exit", True)):
+                continue                               # (one that ends in mid-air is fine: it's jumped off)
             if c.get("jg_miss", 0) >= self.JG_GIVE_UP and not c.get("jg_ok"):
                 continue
             if c.get("reach", 0) * self.scale > self.JG_MAX_REACH_PX:
@@ -738,15 +847,17 @@ class Navigator:
                 return far
         return None
 
-    def jump_grab(self, x, bounds=None, log=print):
+    def jump_grab(self, x, bounds=None, log=print, to=None):
         """Run at the rope at minimap x, jump before it and hold Up to catch it in the air,
-        then climb to its top. True if we caught it (and climbed), False if not (we're then
+        then climb to its top (or height to). True if we caught it (and climbed), False if not (we're then
         somewhere on this floor - the caller tries the old way)."""
         rope = self.jump_grab_rope(x)
         p0 = self.pos()
         if rope is None or p0 is None or self.near_portal(rope["x"], p0[1]):
             return False
         x = rope.get("x_caught", rope["x"])            # where it was really caught before
+        if abs(x - rope["x"]) > self.JG_NEAR:          # (saved by a false catch, before those were told apart)
+            x = rope["x"]
         start = self.jump_grab_start(x, p0, bounds)
         if start is None:
             return False
@@ -800,7 +911,9 @@ class Navigator:
                 # (Perion: caught at 157.1 for a rope mapped at 156.1, and the first version
                 # took that for a miss and let go)
                 recent = [s for s in trace if t - s[0] <= 0.1]
-                if (t > 0.12 and q[1] < floor_y - 1.0 and len(recent) >= 4
+                # ... but near it: stopped against something 4 px away, it "caught" the left rope in Mushroom Garden,
+                # and that spot was averaged into the rope's - at x=4.5 for a rope at 14.8 in the end
+                if (t > 0.12 and q[1] < floor_y - 1.0 and len(recent) >= 4 and abs(q[0] - rope["x"]) <= self.JG_NEAR
                         and recent[-1][0] - recent[0][0] >= 0.07
                         and max(s[1] for s in recent) - min(s[1] for s in recent) < 0.1):
                     caught = True
@@ -838,9 +951,10 @@ class Navigator:
             q = (q[0] + step, q[1])
         # where it really is: the next run aims there (averaged over catches)
         old = rope.get("x_caught")
+        old = None if old is None or abs(old - rope["x"]) > self.JG_NEAR else old
         rope["x_caught"] = round(q[0] if old is None else (old + q[0]) / 2, 2)
         log(f"  jump-grab caught the rope at x={x:.1f} (on it at x={q[0]:.1f}), climbing")
-        self._climb_until_stop()
+        self.climb_to(to)
         self._unstick_run_key(d, log)
         return True
 
@@ -864,28 +978,28 @@ class Navigator:
                     f"x={p0[0]:.1f}) - pressed and let go of it again")
                 break
 
-    def jump_off_rope_top(self, direction, timeout=1.6):
-        """At the top of a rope that ends in mid-air: jump off sideways with the direction held
-        the whole way (letting go early cuts the drift short) and Up released (or it grabs the
-        next rope passed), until we've landed."""
+    def jump_off_rope(self, direction, land=None, timeout=1.6):
+        """Jump sideways off a rope onto a floor beside it, the direction held the whole way (letting go early
+        cuts the drift short) and Up released (or it grabs the next rope passed). land = the floor meant: the arrow
+        is let go as soon as we're down on it (12-26: held on, it walked off a 170 px ledge)."""
         self.c.up("up")
-        p0 = self.pos()
+        sign = 1 if direction == "right" else -1
         self.c.down(direction)
         try:
             self.c.tap(self.c.keys["jump"], hold=0.08, after=0)
-            t0, last, still = time.time(), p0, None
+            t0, last = time.time(), None
             while time.time() - t0 < timeout:
-                time.sleep(0.02)
-                p = self.pos()
-                if p is None:
+                time.sleep(0.01)
+                p, t = self.pos(), time.time() - t0
+                if p is None or t < 0.25:              # (still going up)
                     continue
-                if time.time() - t0 > 0.3 and last is not None and abs(p[1] - last[1]) < 0.05:
-                    still = still or time.time()
-                    if time.time() - still >= 0.12:
-                        break                                  # landed
-                else:
-                    still = None
-                last = p
+                if last is None or abs(p[1] - last[1]) >= 0.05:
+                    last = (t, p[1])
+                if land is not None and land.x0 <= p[0] <= land.x1:
+                    if abs(p[1] - land.level_at(p[0])) <= 0.8 or sign * (p[0] - (land.x1 if sign > 0 else land.x0)) > -1.5:
+                        break
+                if t - last[0] >= 0.25:                # down somewhere (heights come ~0.1 s apart while falling)
+                    break
         finally:
             self.c.up(direction)
         return self.pos()
@@ -908,8 +1022,8 @@ class Navigator:
             return True
         return False
 
-    def climb_at(self, x, verbose=False, bounds=None):
-        """Walk to a known climbable at minimap x and climb to its top.
+    def climb_at(self, x, verbose=False, bounds=None, to=None):
+        """Walk to a known climbable at minimap x and climb to its top (or height to).
 
         bounds=(x0, x1) keeps the alignment nudges on the current platform, so a rope at a
         platform's edge doesn't make us walk off it.
@@ -919,6 +1033,11 @@ class Navigator:
         # Ropes can only be grabbed within ~1 minimap px, and walking overshoots by 1-2 px,
         # so instead of stopping on the spot, walk slowly across it holding Up.
         known = [c for c in self.layout.climbables if abs(c["x"] - x) <= 1.5]
+        if start is not None:
+            # (ropes can hang above each other: the one meant is reached from the floor we're on. On A Hill
+            # West of Henesys, 12-26, it read the lower rope's "ends at the ground", never jumped, and
+            # stood under the upper one for two minutes)
+            known.sort(key=lambda c: abs(c["bottom"] - start[1]))
         # bottom end above the feet: jump first. (A rope is only grabbed from the ground near its
         # bottom end: on The Forest South of Ellinia ropes 1.5 and 2.5 px up were never caught by
         # walking across them holding Up - only by jumping at them. The jump also lines up with
@@ -934,7 +1053,7 @@ class Navigator:
                 if self.grab_abort():
                     return False
                 if self.up_jump(x + off, verbose):
-                    end = self._climb_until_stop()
+                    end = self.climb_to(to)
                     if verbose:
                         print(f"  climbed {start} -> {end}")
                     return True
@@ -943,7 +1062,7 @@ class Navigator:
             if self.grab_abort():
                 return False
             if self._sweep_grab(x, side, bounds, verbose, jump=jump):
-                end = self._climb_until_stop()
+                end = self.climb_to(to)
                 if verbose:
                     print(f"  climbed {start} -> {end}")
                 return True
@@ -970,7 +1089,7 @@ class Navigator:
             if verbose:
                 print(f"  up at x={p0[0] if p0 else None}: y {p0[1] if p0 else None} -> {p1[1] if p1 else None}")
             if p0 and p1 and p1[1] < p0[1] - 0.5:
-                end = self._climb_until_stop()
+                end = self.climb_to(to)
                 if verbose:
                     print(f"  climbed {start} -> {end}")
                 return True
@@ -1100,11 +1219,14 @@ class Navigator:
         time.sleep(0.05 if exact else 0.2)  # settle any walking momentum first (the walk
         p0 = self.pos()                     # brakes on an exact position: little left)
         ok = False
-        self.c.down("down")
         try:
-            time.sleep(0.12 if exact else 0.25)  # crouching before the jump, or it's a normal jump
             for _ in range(4):
+                self.c.down("down")
+                time.sleep(0.12 if exact else 0.25)  # crouching before the jump, or it's a normal jump
                 self.c.jump()
+                # Down only counts at the jump: still held on landing it grabs a rope that starts there, and we hang
+                # under its top (Northern Top of Construction Site, 12-26: 113 s, arrows and attacks doing nothing)
+                self.c.up("down")
                 time.sleep(0.25)
                 p = self.pos()
                 if p0 and p and p[1] > p0[1] + 1.5:

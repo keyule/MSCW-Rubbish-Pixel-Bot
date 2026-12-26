@@ -17,17 +17,18 @@ from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 
-from capture import exp_fraction, hp_fraction, mp_fraction
+from capture import GameGone, exp_fraction, hp_fraction, mp_fraction
 import character
+import files
 import mapgraph
-from controller import Controller, NotFocused, Stopped
+from controller import SKILL_MP_MIN, Controller, NotFocused, Stopped
 from detect import Detection, Detector, YoloDetector, monster_bars
 import get21 as _get21            # get21's movement (staircases in one run, jumping up against
 _get21._install_explorer()        # a wall, learning to take off further back) - for every bot
 from explore import Explorer
 import alert
 from watch import Watcher
-from nav import Navigator
+from nav import navigator
 
 ATTACK_RANGE = 45     # screen px between player and monster centres (a Beginner swing is short);
                       # the default - settings.json "attack_range" overrides it (Hunter.attack_range)
@@ -69,10 +70,12 @@ ABOVE_GIVE_UP = 8.0   # s of swinging up at monsters without a kill: they're out
 HP_STOP = 0.55        # below this, rest (no potion key set) - leaves margin to reach a safe spot
 HP_RESUME = 0.85      # resting ends here
 MP_STOP = 0.10        # skill-only profiles (mage): below this MP, rest - the skill is the only attack
+MP_REST_FIGHT = 0.20  # ... resting for MP: below this, monsters are left alone (no shots on the way there)
 MP_RESUME = 0.85      # ... and resting for MP ends here (with HP at HP_RESUME too)
 HP_CRITICAL = 0.35    # resting with a monster on us below this: escape up a rope or back away (0.25 was too late)
 REST_NO_GAIN = 40     # s resting with HP not rising (monsters keep hitting): go somewhere else
 REST_MAX = 180        # seconds
+REST_MAX_MP = 600     # ... for MP: on the chair it comes back at 13% a minute (level 13, 12-26)
 TRIP_ABORT_DROP = 0.15  # on the way to a rest spot: HP fell this much since the rest began - stop
 TRIP_ABORT_MIN = 0.15   # ... or fell below this at all - stop and defend where we are
 GAME_GONE_WAIT = 10   # s without a MapleStory window before calling it a crash
@@ -126,8 +129,9 @@ class Hunter:
         # whose name tag to follow (a detector passed in knows already)
         self.character = getattr(detector, "character", None) or self.d.use_character(self.c.vision.frame())
         own = (characters or {}).get(self.character or "", {})
+        self.own_keys = {k: v for k, v in own.items() if k in ("chair", "skill", "attack")}
         if own:                        # this character's own keys (chair on J for one, N for another...)
-            self.c.keys.update({k: v for k, v in own.items() if k in ("chair", "skill", "attack")})
+            self.c.keys.update(self.own_keys)
             print(f"keys for {self.character}: " + ", ".join(f"{k} = {v or 'none'}" for k, v in own.items()))
         self.chair = load_chair(self.character)   # what this character's chair looks like (learned)
         if nav is None:
@@ -138,7 +142,7 @@ class Hunter:
             else:
                 raise SystemExit("can't find the minimap or the character's dot on it - "
                                  "move the mouse off the minimap and try again")
-            nav = Navigator(self.c)
+            nav = navigator(self.c)
             nav.calibrate_scale()
         self.n = nav
         if explorer is None:
@@ -539,6 +543,9 @@ class Hunter:
     def rest_picked(self, cur, spot):
         """About to walk from floor cur to rest on floor spot (Get to 21's StageBrain uses it)."""
 
+    def walk_to_rest(self, spot, on_tick):
+        return self.explorer.travel(spot, on_tick=on_tick)
+
     def rest(self, hp, for_mp=False, for_cc=False):
         """Low HP (or, skill-only, low MP): go to a safe platform (stood on before, no monsters
         lately, not a rope), stand in its middle and wait for HP (and MP) to come back.
@@ -549,7 +556,7 @@ class Hunter:
         if for_cc:
             print(f"changing channel ({self.cc_pending}): going to a rest spot to sit down first")
         elif for_mp:
-            print(f"MP {self.mp:.0%}: out of MP for the skill - resting until {MP_RESUME:.0%} MP")
+            print(f"MP {self.mp:.0%}: resting until {MP_RESUME:.0%}")
         else:
             print(f"HP {hp:.0%}: resting until {self.rest_to:.0%}")
         self.set_intent(("resting for MP" if for_mp else f"resting (HP {hp:.0%})") + " - looking for a safe platform")
@@ -581,7 +588,7 @@ class Hunter:
                     _, now_on = self.explorer.here()
                     return now_on is not None and now_on.id in chosen and now_on.id != spot.id
 
-                if not self.explorer.travel(spot, on_tick=tick_check):
+                if not self.walk_to_rest(spot, tick_check):
                     _, now_on = self.explorer.here()
                     if now_on is not None and now_on.id in chosen and not self.trip_aborted:
                         print(f"  standing on platform {now_on.id}, an earlier pick - resting here")
@@ -620,7 +627,7 @@ class Hunter:
             if cur is not None:
                 avoid.add(cur.id)
             print("  monsters keep coming here - moving to another safe platform" if result == "busy"
-                  else f"  rested {REST_MAX // 60} min here without getting to {self.rest_to:.0%} - trying another spot")
+                  else f"  rested {(REST_MAX_MP if for_mp else REST_MAX) // 60} min here and still not done - trying another spot")
         for _ in range(3):
             if self.rest_here(stay=True) == "done":
                 return
@@ -796,7 +803,7 @@ class Hunter:
 
     def rest_here(self, stay=False):
         """Wait for HP on the spot. Returns "done", or "busy" if monsters keep showing up."""
-        end = time.time() + REST_MAX
+        end = time.time() + (REST_MAX_MP if self.rest_for_mp else REST_MAX)
         busy = 0.0
         self.set_intent("resting - waiting for HP")
         start = time.time()
@@ -812,6 +819,7 @@ class Hunter:
                 self.stand_up(self.facing or "right")
 
     def _rest_loop(self, end, busy, start, start_hp, rest_on, stay):
+        self.note_hp(hp_fraction(self.c.vision.frame()), None)      # (HP lost on the way here, not looked at till now)
         seen_hurt = getattr(self, "last_hurt", 0.0)   # hits before this rest don't count
         hits = 0                                        # hits taken resting on this platform
         clears = 0                                      # times the platform was cleared
@@ -863,7 +871,12 @@ class Hunter:
                     if d is not None:
                         d["rest_hurt"] = d.get("rest_hurt", 0) + 1
                         self.explorer.world.dirty = True
-                if hp is None or hp >= HP_CRITICAL:
+                if self.unarmed():                      # a mage without MP: nothing to fight back with
+                    self._sit_tries, self._sit_next = 0, 0.0
+                    if not stay:
+                        print("  hit while resting, and no MP to fight - going to rest somewhere else")
+                        return "busy"
+                elif hp is None or hp >= HP_CRITICAL:
                     clears += 1
                     if clears > REST_CLEARS_MAX and not stay:
                         print(f"  hit again after clearing platform {getattr(rest_on, 'id', '?')} "
@@ -924,7 +937,12 @@ class Hunter:
             if p:
                 close = [m for m in self.d.monsters(frame) if not looks_like_loot(m)
                          and abs(m.x - p[0]) < 200 and abs(m.y + m.h / 2 - p[1]) < SAME_LEVEL]   # (by its feet)
-                touching = [m for m in close if abs(m.x - p[0]) <= self.attack_range + 15]
+                near = 60 if self.skill_only else self.attack_range     # (a spell costs the MP we're resting for)
+                touching = [m for m in close if abs(m.x - p[0]) <= near + 15]
+                if self.unarmed():                      # stay seated until something really hits us
+                    if touching and hp is not None and hp < HP_CRITICAL and self.escape_up_rope():
+                        continue
+                    close = touching = []
                 if touching and self.sitting:
                     self.stand_up("right" if touching[0].x > p[0] else "left")
                 if not touching and not self.sitting:
@@ -1331,11 +1349,24 @@ class Hunter:
 
     def mob_rule(self, name):
         """The choice under Training > Monsters for this monster: "skill" (default), "attack" or "skip"."""
-        return self.mob_rules.get(mob_key(name), "skill")
+        rule = self.mob_rules.get(mob_key(name), "skill")
+        return "skill" if rule == "attack" and self.skill_only else rule
 
     def attack_with(self, name):
-        """Plain attack or skill for this monster (settings "mob_rules")."""
-        self.c.attack_mode = "attack" if self.mob_rule(name) == "attack" else None
+        """Plain attack or skill for this monster (settings "mob_rules"). A mage: never the plain attack."""
+        self.c.attack_mode = "skill" if self.skill_only else "attack" if self.mob_rule(name) == "attack" else None
+
+    def unarmed(self):
+        """A mage with too little MP for its spell. Its normal hits do next to nothing, so it leaves every
+        monster alone until it has MP again ("just run to a resting point", 12-26)."""
+        if not self.skill_only:
+            return False
+        mp, resting = self.c.mp, self.rest_for_mp and getattr(self, "_resting", False)
+        if mp is not None:
+            self._dry = mp <= SKILL_MP_MIN or (self._dry or resting) and mp < (MP_REST_FIGHT if resting else MP_STOP)
+        return self._dry
+
+    _dry = False
 
     def hit_above(self, mobs, level, t, px, feet, mm, now):
         """A monster a little above us (up a slope, on a step or the ledge next to us) and in
@@ -1566,24 +1597,23 @@ class Hunter:
         end = time.time() + duration
         try:
             while time.time() < end and not self.goal_reached:
-                if self.n.map_changed():
-                    print("map changed - stopping for safety")
-                    self.map_changed_stop = True
-                    break
                 try:
+                    if self.n.map_changed():
+                        print("map changed - stopping for safety")
+                        self.map_changed_stop = True
+                        break
                     self.tick()
-                except NotFocused as e:
+                    self.watchdog()
+                except (NotFocused, GameGone) as e:
                     print(e)
                     self.stop_moving()
                     if not self.wait_for_focus():
                         raise
                     self._history = []
-                    continue
-                self.watchdog()
             else:
                 if self.goal_reached or not getattr(self, "no_park", False):
                     self.park()      # time's up: don't leave the character standing among monsters
-        except (NotFocused, LowHP) as e:
+        except (NotFocused, GameGone, LowHP) as e:
             print(e)
         except Stopped:
             print(f"{getattr(self, 'stop_reason', None) or 'stopped by the user'} - keys released")
@@ -1803,17 +1833,15 @@ class Tee:
     def __init__(self, path):
         self.f = open(path, "w", encoding="utf-8")
         self.out = sys.stdout
-        self.buf = ""
+        self.lines, self.lock = files.WholeLines(), threading.RLock()
 
     def write(self, s):
-        # print() hands over its pieces one by one ("stats:", " ", "{...}", newline): stamp
-        # whole lines only, or the time lands in the middle of a line
-        self.out.write(s)
-        self.buf += s
-        while "\n" in self.buf:
-            line, self.buf = self.buf.split("\n", 1)
-            self.f.write((f"{datetime.now():%H:%M:%S.%f}"[:-3] + " " + line if line.strip() else line) + "\n")
-        self.f.flush()
+        # (stamp whole lines only, or the time lands in the middle of a line)
+        with self.lock:
+            self.out.write(s)
+            for line in self.lines.add(s):
+                self.f.write((f"{datetime.now():%H:%M:%S.%f}"[:-3] + " " + line if line.strip() else line) + "\n")
+            self.f.flush()
 
     def flush(self):
         self.out.flush()

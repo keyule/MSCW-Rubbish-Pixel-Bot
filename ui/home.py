@@ -149,18 +149,17 @@ class HomePage:
     def refresh_view(self):
         h = self.hunter
         v = h.view if h is not None else None
-        if not v:
+        if not v or self.state == "idle":      # (stopped: the last picture stays)
             return
         # (redrawn every refresh, not once per frame: the bot fills in the monsters and the
         # target a moment after it grabs the frame)
         frame = v["frame"]
-        if not v.get("stopped"):
-            try:                               # the live picture, not the bot's last look
-                live = grab(h.c.vision.hwnd)
-                if live.shape == frame.shape:
-                    frame = live
-            except Exception:
-                pass
+        try:                                   # the live picture, not the bot's last look
+            live = grab(h.c.vision.hwnd, retry=0)     # (this is the window's own thread: no waiting.
+            if live.shape == frame.shape:             # Closing the game froze Mesos Watch for good)
+                frame = live
+        except Exception:
+            pass
         H, W = frame.shape[:2]
         s = min(max(200, self.view_holder.winfo_width()) / W, max(120, self.view_holder.winfo_height()) / H)
         # cv2's resize is ~5x faster than PIL's for a full game frame

@@ -24,6 +24,9 @@ OPTIONS = dict(map="asplitroad", wz="000000050", floors=[0], style="get21", minu
                set=[], no_exp=False, knock=0, seed=1, dmg=.07, regen=.01, only=[], until=0, channels=False,
                hide=[], no_guess=False)
 FIELD = dict(map="thefieldwestofamherst", wz="000001000")      # Orange Mushrooms, ledges with gaps
+HILL = dict(map="ahillwestofhenesys", wz="010001020")          # one way up to the garden's door: a rope, then a jump off it
+SITE = dict(map="northerntopofconstructionsite", wz="010003081")    # a rope starts right under the drop from 30054
+GARDEN = dict(map="mushroomgarden@010001021", wz="010001021")    # three ropes to the top floor, four rest ledges
 
 
 def need_map(wz):

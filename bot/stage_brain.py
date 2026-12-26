@@ -27,8 +27,6 @@ class MapBrain(brain.Brain):
 
     def __init__(self, c, n, e, detector, helpers=False):
         super().__init__(controller=c, nav=n, explorer=e, detector=detector, helpers=helpers)
-        if not n.layout.scale and getattr(n, "wz_tf", None):
-            n.scale = n.wz_tf.k                       # (not measured on this map: the game data's)
         self.trip = self._here_only = not helpers     # a trip: no loot, no floors, only what's in the way
         self.going = None                             # +1 / -1: the way we're walking
         self.look_often()
@@ -77,17 +75,25 @@ class StageBrain(MapBrain):
         # not the profile's reach: that one is for the main character's weapon. The shortest
         # starter weapon's hit box (it used a fixed 45 px between centres, though a swing lands
         # from ~80: snails were let come right up to us - 26 hits taken for 20 kills, 12-24)
-        self.attack_range, self.reach = hunt.ATTACK_RANGE, weapon_reach.reach("swordOS")
-        if self.reach:
-            self.attack_range = self.reach["far"] + 4
+        far = weapon_reach.reach("swordOS")
+        self.weapon = (far["far"] + 4 if far else hunt.ATTACK_RANGE), far
         self.rest_to = get21.REST_TO
-        if get21.load_finished() < get21.CHAIR_STAGE:
-            self.c.keys = {**self.c.keys, "chair": ""}      # (Pio's chair comes later: just stand)
-        self._settings_at = self._dead_since = self._strong_at = None
+        self.chair_key()
+        self._settings_at = self._dead_since = self._strong_at = self._dry_since = None
         self._dash = False
         self.rest_at, self.quit_at = get21.rest_at(), get21.quit_at()
         self._lost_since = None
         self.settings()
+
+    def chair_key(self):
+        """Pio's chair comes at CHAIR_STAGE: no chair key before (just stand). The stages share one
+        controller, so the key is put back after it - it stayed off until a restart."""
+        r, key = self.stage, self.c.keys.get("chair")
+        if self.g21.load_finished() < self.g21.CHAIR_STAGE:
+            r.chair_later = key or getattr(r, "chair_later", None)
+            self.c.keys = {**self.c.keys, "chair": ""}
+        elif not key and getattr(r, "chair_later", None):
+            self.c.keys = {**self.c.keys, "chair": r.chair_later}
 
     # ---- the stage's settings ------------------------------------------------------------------
     def settings(self):
@@ -105,6 +111,10 @@ class StageBrain(MapBrain):
         self.mp_potion_key, at = r.mp_pot or (None, None)
         self.mp_potion_at = at or self.mp_potion_at
         self.c.keys["skill"], self.mob_rules = r.skill or "", r.mob_rules
+        # a mage: the skill from afar, and a rest when MP runs out. (skill_off: the key does nothing)
+        spell = None if getattr(self.c, "skill_off", False) else getattr(r, "spell_range", None)
+        self.attack_range, self.reach = (spell, None) if spell else self.weapon
+        self.skill_only = bool(spell)
 
     def sense(self, frame):
         self.settings()
@@ -165,6 +175,9 @@ class StageBrain(MapBrain):
         return super().lost_me(look)
 
     # ---- resting -------------------------------------------------------------------------------------
+    def notes(self):
+        return self.stage                             # (after a pause a stage starts over, with a new brain)
+
     def rest(self, hp, here=False, **k):
         """here: we're on a safe spot already (get21.run_for_safety)."""
         self.let_go()
@@ -193,9 +206,9 @@ class StageBrain(MapBrain):
     def rest_picked(self, cur, spot):
         px, at = 0.0, self.n.pos()
         at = at[0] if at else (cur.x0 + cur.x1) / 2
-        for _, (kind, x) in self.explorer.graph.route(cur, spot) or []:
+        for _, (kind, x) in self.explorer.plan(cur, spot) or []:
             px, at = px + abs(x - at) + self.g21.LEDGE_COST.get(kind, 4), x
-        self._dash = px <= REST_DASH
+        self._dash = px <= REST_DASH or self.rest_for_mp     # (a mage without MP: nothing to fight with)
 
     def on_walk(self, pos, direction):
         if not self._resting or self._parking:

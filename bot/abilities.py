@@ -8,7 +8,7 @@ filled first, in the order STR, DEX, INT, LUK; every point left goes to "rest" (
 Stats are the ones you put points in - "153 (147+6)" counts as 147, without the equipment's 6.
 
 A point can't be taken back. So with goals the numbers are read again after every click, and it
-stops as soon as they don't add up. on: during normal hunting (Get to 21 always spends its points).
+stops as soon as they don't add up. on: during normal hunting (Get to 21 adds none: the user's call, 12-26).
 """
 import re
 import sys
@@ -132,21 +132,22 @@ def spend(c, plan, log=print, level=None, who=None):
             log(f"[stats] the stat window didn't open (key {plan['key'].upper()}) - no points added")
             return added
         mouse = _mouse(c)
-        aside = lambda: mouse.move_to(label[0] + PLUS + 200, label[1] - 250)      # (off the numbers)
         have, points = read_window(f, label)
         if points is None or None in have.values():
-            aside()
-            time.sleep(0.3)
-            have, points = read_window(c.vision.frame(), label)
-        readable = points is not None and None not in have.values()
-        if readable:
+            have, points = _look_again(c, mouse, label)
+        if points is not None and None not in have.values():
+            before = have
             added = _spend_read(c, mouse, label, plan, level, have, points, log)
             have, points = read_window(c.vision.frame(), label)
+            if points is None or None in have.values():
+                have, points = _look_again(c, mouse, label)
+            if None not in have.values():             # (what the window says went where, not what was clicked)
+                added = {k: have[k] - before[k] for k in STATS if have[k] > before[k]}
         elif plan["goals"]:
             log("[stats] can't read the numbers in the stat window - no points added (a goal needs them)")
         elif plan["rest"]:
             added = _spend_blind(c, mouse, label, plan["rest"])
-        aside()
+        _aside(mouse, label)
         if who and points is not None and None not in have.values():
             character.remember(who, stats=have, points=points, **({"level": level} if level else {}))
     finally:
@@ -159,8 +160,21 @@ def spend(c, plan, log=print, level=None, who=None):
     return added
 
 
+def _aside(mouse, label):
+    mouse.move_to(label[0] + PLUS + 200, label[1] - 250)           # (off the numbers)
+
+
+def _look_again(c, mouse, label):
+    """read_window with the pointer out of the way."""
+    _aside(mouse, label)
+    time.sleep(0.3)
+    return read_window(c.vision.frame(), label)
+
+
 def _spend_read(c, mouse, label, plan, level, have, points, log):
-    """Click by click, reading the numbers after each."""
+    """Click by click, reading the numbers after each. A click only follows one whose numbers were
+    read: points can't be taken back, and one it couldn't read may have counted (DEX went to 31 of
+    30 that way)."""
     added = {}
     for k, n in split(points, have, plan, level):
         x, y = label[0] + PLUS, label[1] + STATS.index(k) * ROW
@@ -169,10 +183,17 @@ def _spend_read(c, mouse, label, plan, level, have, points, log):
             mouse.click(x, y, jitter=1)
             time.sleep(SETTLE)
             now, left = read_window(c.vision.frame(), label)
-            if now[k] == have[k] or now[k] is None:           # (not taken, or the pointer over the number)
+            for _ in range(3):
+                if now[k] is not None and left is not None:
+                    break
+                now, left = _look_again(c, mouse, label)
+            if now[k] is None or left is None:
+                log(f"[stats] can't read {k} or the points left after a click - stopping, it may have counted")
+                return added
+            if now[k] == have[k] and left == points:          # (not taken)
                 misses += 1
                 continue
-            if now[k] != have[k] + 1 or left is None or left != points - 1:
+            if now[k] != have[k] + 1 or left != points - 1:
                 log(f"[stats] {k} went from {have[k]} to {now[k]} with {left} point(s) left - that doesn't "
                     "add up, stopping")
                 added[k] = added.get(k, 0) + 1

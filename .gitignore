@@ -1,6 +1,9 @@
 # --- private: never commit -------------------------------------------------
 # your keys, characters and Discord webhook (the app makes a fresh one)
 settings.json
+# half-saved copies of any of these, and learned maps that couldn't be read
+*.tmp
+*.unreadable
 # run logs: other players' names, screenshots
 logs/
 recordings/

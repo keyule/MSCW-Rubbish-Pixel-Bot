@@ -4,6 +4,7 @@ same grouping the bot uses (worldmap.Graph.floor_group), so what you pick is wha
 import json
 from pathlib import Path
 
+import files
 import wzmaps
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,7 +23,7 @@ def load(key, wz_id):
     m = wzmaps.load(wz_id)
     if m is None:
         return None
-    layout = json.loads((LAYOUTS / f"{key}.json").read_text()) if (LAYOUTS / f"{key}.json").exists() else {}
+    layout = files.learned(LAYOUTS / f"{key}.json")
     size = layout.get("minimap_size")
     spawn_on = wzmaps.spawn_floors(m)
     floors = {}
@@ -59,8 +60,7 @@ def _groups(key, m, tf, layout, spawn_on):
         y = sum(b for _, b in prof) / len(prof)
         flat = max(b for _, b in prof) - min(b for _, b in prof) < 0.3
         plats.append(Platform(fid, x0, x1, y, profile=() if flat else tuple(prof)))
-    world = worldmap.WorldMap(key, plats, log=lambda s: None, fixed=plats)
-    world.dirty = False
+    world = worldmap.WorldMap(key, plats, log=lambda s: None, fixed=plats, read_only=True)
     try:
         import moves
         phys = moves.load()
@@ -69,7 +69,7 @@ def _groups(key, m, tf, layout, spawn_on):
     if not (phys or {}).get("variants"):
         import game_physics
         phys = {"variants": game_physics.variants()}
-    g = world.graph([dict(c) for c in layout.get("climbables", [])], phys, layout.get("scale"))
+    g = world.graph([dict(c) for c in layout.get("climbables", [])], phys, tf.k)
     out = {}
     for p in g.platforms:
         if p.id not in out:

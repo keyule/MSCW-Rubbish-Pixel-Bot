@@ -38,7 +38,7 @@ import hunt
 from capture import exp_fraction, find_minimap, hp_fraction, is_foreground, mp_fraction
 from controller import SKILL_MP_MIN as SKILL_MP
 from detect import monster_bars
-from hunt import (AOE_MP_MIN, HP_CRITICAL, JUMP_HIT_UP, LowHP, MP_STOP, OFF_HOME_FIGHT, POT_FLOOR,
+from hunt import (AOE_MP_MIN, HP_CRITICAL, JUMP_HIT_UP, LowHP, MP_RESUME, MP_STOP, NotFocused, OFF_HOME_FIGHT, POT_FLOOR,
                   POT_MISSES, POT_RETRY, REST_CLEAR_TIME, SAME_LEVEL, looks_like_loot, mob_height, on_a_drop)
 
 LOOK_EVERY = 0.10     # s from one look to the next
@@ -48,6 +48,9 @@ HIT_AT = 0.25         # s from pressing attack to the blow landing
 SWING_EVERY = 0.6     # s per swing while the key is held (for counting)
 TRACK_PX = 70         # screen px: a monster this close to where the target should be is the target
 HOLD_SLACK = 20       # px past reach a monster may drift (knock-back) before we stop swinging
+SHOT_UP, SHOT_LOW = 45, 17   # px: a bolt hits monsters standing at most this much higher than us, and whose
+                      # head is at least this much above our feet (see clear_shot)
+SLOPE_REACH = 12      # px: no clear shot at a monster - walk up to it until there is one
 KEEP_TARGET = 0.5     # s a target is kept before going for a nearer one that isn't in reach
 SWITCH_MARGIN = 15    # px nearer a monster in the way must be
 SURE_LOOKS = 2        # looks in a row a monster must show up in before we walk to it (a one-look
@@ -62,6 +65,7 @@ FADE_S = 0.9          # s from its death a monster's fading picture is ignored .
 FADE_PX = 35          # ... this close to where it died
 NOT_CLOSING = 2.0     # s of walking at a monster without getting closer: leave it
 FIGHT_MAX = 25.0      # s on one monster
+STAY_TURN = 45.0      # s on a chosen floor (stay mode) while another one is waiting its turn
 BLOCK_S = 6.0         # s a side we couldn't get any further on is left alone
 EDGE_STAY = 2.0       # minimap px: stay mode never chases closer than this to its floor's end
 EDGE = 1.0            # ... other rotations
@@ -82,8 +86,10 @@ DUD_NEAR = 8.0        # ... monsters within this many minimap px of where we sto
 STILL_PX = 2.5        # minimap px: all those swings at one spot = scenery read as a monster
 SURE_MOB = 0.80       # ... where from then on only detections this sure count (or an HP bar)
 POT_SHOWS = 0.9       # s after a drink its HP/MP must be showing on the bar
+MP_DRINK = 4.0        # s an MP potion gets before a mage rests for MP instead
 QUIET_FOR = 0.3       # s with nothing left to fight before resting or walking on (fight_off)
 LEVEL_EVERY = 2.0     # s between looks at the level on the status bar
+ROPE_STILL = 4.0      # s of getting nowhere at the top of a rope: we hang on it
 NO_GAME_STOP = 10.0   # s without HP bar, MP bar and minimap (login screen): stop the run
 FAR_FOR = 0.5         # s to keep swinging at a monster just past reach before stepping closer
 SWING_LEFT = 0.9         # s a swing can still be playing after the attack key is let go
@@ -187,6 +193,24 @@ class Brain(hunt.Hunter):
         self.act = None
         return self.stats["attacks"] - start
 
+    def notes(self):
+        """What to keep things on that must outlast a pause."""
+        return self
+
+    def rest(self, hp, for_mp=False, **k):
+        try:
+            super().rest(hp, for_mp=for_mp, **k)
+        except NotFocused:                            # the game lost focus: rest on afterwards (ready). It jumped off
+            self.notes().mp_rest = for_mp             # its ledge with 40% MP and had to go all the way round again
+            raise
+
+    def walk_to_rest(self, spot, on_tick):
+        self._committed = True                        # (the HP watcher drinks on the way: a mage that ran straight
+        try:                                          # there got to its ledge with 21% HP and 127 potions, 12-26)
+            return super().walk_to_rest(spot, on_tick)
+        finally:
+            self._committed = False
+
     def clear_platform(self, rest_on, budget=REST_CLEAR_TIME, min_hp=HP_CRITICAL):
         """Hit while resting, or something came up to us: get up and beat every monster on this
         platform (never off it). Below min_hp: stop - the rest loop gets away instead."""
@@ -259,6 +283,7 @@ class Brain(hunt.Hunter):
         if not look.ok:
             return look
         px, feet = look.px, look.feet = p[0], p[1]
+        self._stand = (px, mm)
         look.cur = self._here_plat = self.explorer.graph.at(*mm)
         self.note_hp(self.hp, mm)
         self.explorer.hp = self.hp
@@ -296,6 +321,8 @@ class Brain(hunt.Hunter):
         self.track(mobs, px, mm, now)                 # gives each its speed (m.vx) and m.seen
         look.mobs = mobs
         look.fight = self.worth(look, self.on_floor(look))
+        if self.unarmed():
+            look.fight = []
         return look
 
     def at_dud(self, m, look):
@@ -363,7 +390,25 @@ class Brain(hunt.Hunter):
         """Screen px between centres at which a swing hits."""
         if self.reach:
             return self.reach["far"] - self.reach_slack + (getattr(m, "w", 0) or 36) / 2
+        if m is not None and self.shoots() and not self.clear_shot(m):
+            return SLOPE_REACH
         return self.attack_range
+
+    def shoots(self):
+        """A class that hits from afar (a mage's bolt)? No weapon reaches this far."""
+        return not self.reach and self.attack_range > 120
+
+    def clear_shot(self, m):
+        """A bolt flies level: on a slope it goes into the hill, or over a monster further down. Measured
+        in Mushroom Garden (12-26): it hits one standing up to ~50 px higher than us, and one lower down
+        only if it's tall enough (an Orange Mushroom 46 px lower yes, a snail 19 px lower no)."""
+        px, mm = self._stand or (None, None)
+        if px is None:
+            return True
+        up = -self.slope_dy(m.x, px, mm)
+        return up <= SHOT_UP and up + min(64, mob_height(hunt.mob_key(m.name)) or 34) >= SHOT_LOW
+
+    _stand = None         # (our screen x, our place on the minimap) in the last look
 
     def edges(self, cur):
         """(lowest, highest) minimap x we chase or loot to on this floor, or None."""
@@ -407,10 +452,15 @@ class Brain(hunt.Hunter):
 
     def worth(self, look, level):
         """Which of them to fight, given where we're going. Everything on the floor - except on
-        the way back up to a chosen floor (stay mode), and with "rotate fast" on a trip."""
-        ex, cur, px = self.explorer, look.cur, look.px
+        the way to a chosen floor (stay mode), and with "rotate fast" on a trip."""
+        ex, cur, px, leaving = self.explorer, look.cur, look.px, False
         if getattr(ex, "stay_mode", False) and cur is not None:
             ex.ensure_home(cur)
+            # (a death still waiting for its EXP message isn't a confirmed kill yet)
+            kills, waiting = self.stats["kills"], self._unsure and self.kill_count() is not None
+            busy = bool(level or waiting or kills != getattr(self, "_home_kills", kills))
+            self._home_kills = kills
+            leaving = ex.home_turn(cur, look.t, STAY_TURN, busy)
         off_home = look.off_home = ex.off_home(cur)
         if off_home:
             if not getattr(self, "_off_home_said", False):
@@ -423,7 +473,7 @@ class Brain(hunt.Hunter):
         elif cur is not None:
             self._off_home_said = False
         trip = ex.target is not None and cur is not None and ex.target.id != cur.id
-        if off_home or (trip and not getattr(self, "clear_mode", False) and len(level) < hunt.FIGHT_HERE_AT):
+        if off_home or leaving or (trip and not getattr(self, "clear_mode", False) and len(level) < hunt.FIGHT_HERE_AT):
             hx = getattr(ex, "heading_x", None)
             ahead = (hx - look.mm[0]) * self.n.scale if hx is not None else None
             t = self.target
@@ -451,6 +501,8 @@ class Brain(hunt.Hunter):
         self.explorer.observe(look.mm)
         if look.cur is None and self.hanging(look):
             return False
+        if look.cur is not None and self.off_rope_top(look):
+            return False
         stop = self.watcher.check(look.frame, self.c.vision.minimap)
         if stop:
             raise LowHP(stop)
@@ -464,6 +516,10 @@ class Brain(hunt.Hunter):
             finally:
                 self._resting = False
         need = self.upkeep()
+        if getattr(self.notes(), "mp_rest", False):
+            self.notes().mp_rest = False
+            if not need and self.skill_only and self.mp is not None and self.mp < MP_RESUME:
+                need = "mp"
         if need:
             self.let_go()
             self._resting = True
@@ -522,10 +578,7 @@ class Brain(hunt.Hunter):
         ex, n = self.explorer, self.n
         if not getattr(ex, "stay_mode", False):
             self.let_go()
-            if n.get_off_climbable():
-                print("was hanging on a rope/ladder - climbed off at the top")
-                return True
-            return False
+            return ex.get_off()
         if n.on_climbable(look.mm) is not None:
             # stay mode: mid-jump beside a rope looks like hanging on it. Let it land; only if
             # it really hangs there climb (it leads home) or jump off
@@ -545,6 +598,36 @@ class Brain(hunt.Hunter):
                 n.leave_rope("left" if mid < now[0] else "right")
         return True
 
+    def off_rope_top(self, look):
+        """Hanging just under the top of a rope reads as standing on the floor there, but arrows and attacks do
+        nothing (12-26: 113 s of swinging like that, after landing on the top of one with Down held). Told by the
+        height; or, as that can be read wrong after a while, by getting nowhere with it: ROPE_STILL s on the same
+        spot, swinging or an arrow held, and no kill. Up first, then a jump off it. True if it did something."""
+        n, (x, y), s = self.n, look.mm, self._rope_spot
+        if n.rope_top_at(look.mm) is None:
+            self._rope_spot = None
+            return False
+        kills, swings, level = self.stats["kills"], self.stats["attacks"], look.cur.level_at(x)
+        if s is None or abs(x - s.x) > 0.3 or kills != s.kills:
+            s = self._rope_spot = SimpleNamespace(x=x, kills=kills, swings=swings, t=look.t, low=None, tries=0)
+        s.low = (s.low or look.t) if n.hangs_under(look.mm, level) else None
+        low = s.low is not None and look.t - s.low >= 0.2
+        busy = swings - s.swings >= 3 or {"left", "right"} & set(self.c.held)
+        if not low and not (busy and look.t - s.t >= ROPE_STILL):
+            return False
+        s.t, s.low, s.swings, s.tries = look.t, None, swings, s.tries + 1
+        self.let_go()
+        self.c.release_all()
+        up = s.tries % 2 == 1 and n.climb_last_bit(level if low else None)
+        if not up:
+            n.leave_rope("right" if look.cur.x1 - x > x - look.cur.x0 else "left")
+        print(f"  [brain] {'hanging under' if low else 'getting nowhere at'} the top of the rope at x={x:.1f} "
+              f"(height {y - level:+.1f}) - {'Up' if up else 'jumped off it'}")
+        self.stats["rope_tops"] = self.stats.get("rope_tops", 0) + 1
+        return True
+
+    _rope_spot = None
+
     def upkeep(self):
         """Potions (they stop nothing). Returns "hp" / "mp" when only a rest will do."""
         self.drink(self.hp, self.mp)
@@ -553,10 +636,16 @@ class Brain(hunt.Hunter):
         if hp is not None and ((not pots and hp < self.rest_at)
                                or (pots and 0 < hp < min(POT_FLOOR, 0.6 * self.hp_potion_at))):
             return "hp"
-        if (self.skill_only and self.mp is not None and self.mp < MP_STOP
-                and not getattr(self.c, "skill_off", False)):
-            return "mp"
-        return None
+        if not self.skill_only or self.mp is None or self.mp >= MP_STOP:
+            self._dry_since = None
+            return None
+        if self.mp_potion_key and now >= self.mp_pots_out_until:     # (drinking: a rest only if that doesn't help)
+            self._dry_since = self._dry_since or now
+            if now - self._dry_since < MP_DRINK:
+                return None
+        return "mp"
+
+    _dry_since = None
 
     def drink(self, hp, mp, press=None):
         """HP / MP potions when a bar is under its mark, and noticing when they've run out
@@ -666,6 +755,8 @@ class Brain(hunt.Hunter):
 
     # ================================================================ deciding
     def decide(self, look):
+        if self.unarmed():
+            self.target = None
         t = self.pick(look)
         if t is not None:
             d = abs(self.offset(t, look))
@@ -829,7 +920,7 @@ class Brain(hunt.Hunter):
         """A monster a step or ledge above, in reach of a (jump) swing from here. Once we're at
         it, a look that misses it or finds it just past a limit doesn't end it: it went swing up,
         go for a drop, swing up, go for a drop... 4 times in 1.5 s."""
-        if look.t < (getattr(self, "above_off", 0) or 0):
+        if look.t < (getattr(self, "above_off", 0) or 0) or self.unarmed():
             return False
         on = self.act is not None and self.act.kind == "above"
         near = False
@@ -1073,7 +1164,11 @@ class Brain(hunt.Hunter):
         if self._atk:
             out_of_mp = (self._atk == self.c.keys.get("skill") and self.c.mp is not None
                          and self.c.mp <= SKILL_MP)
-            if turn or plain != self._atk_plain or out_of_mp:
+            # (and back from the plain attack once there's MP again)
+            again = (self._atk != self.c.keys.get("skill") and self.c.keys.get("skill") and not plain
+                     and not getattr(self.c, "skill_off", False)
+                     and self.c.mp is not None and self.c.mp > SKILL_MP + 0.04)
+            if turn or plain != self._atk_plain or out_of_mp or again:
                 self.release_attack()
         if not self._atk:
             if not self.c.can_swing():

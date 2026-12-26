@@ -44,7 +44,7 @@ class Project(unittest.TestCase):
 class Privacy(unittest.TestCase):
     def test_private_files_are_ignored(self):
         names = ["settings.json", "logs/x.log", "recordings/x.mp4", "templates/nametag_x.png", "templates/chair_x.png",
-                 "layouts/physics_x.json"]
+                 "layouts/physics_x.json", "settings.json.12-34.tmp"]
         self.assertEqual(sorted(git("check-ignore", "--no-index", *names)), sorted(names))
 
     def test_nothing_private_is_tracked(self):

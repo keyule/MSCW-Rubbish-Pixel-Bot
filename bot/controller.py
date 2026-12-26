@@ -67,7 +67,7 @@ class Controller:
         self.held = set()
         self.mp = None            # set by the hunter from the MP bar
         self.skill_uses = 0
-        self.attack_mode = None    # the hunter sets it per monster: "attack" = plain attack only
+        self.attack_mode = None    # the hunter sets it per monster: "attack" / "skill" = only that
         self.stop_event = stop_event or threading.Event()
         atexit.register(self.release_all)
         if not focus(self.vision.hwnd):
@@ -174,7 +174,7 @@ class Controller:
         """Swing - with the skill key (Slash Blast) while there's MP for it, else the plain
         attack. The hunter keeps self.mp up to date from the MP bar."""
         for _ in range(times):
-            use = self.attack_mode != "attack" and self._skill_ok()
+            use = self._use_skill()
             self.tap(self.keys["skill"] if use else self.keys["attack"], after=gap)
             self.last_attack = time.time()
             if use:
@@ -186,7 +186,7 @@ class Controller:
         """One swing (skill while MP lasts) that doesn't wait out the animation: the hunter
         keeps watching the screen meanwhile and swings again once can_swing() says so.
         attack() used to sleep 0.45 s after every swing - most of the time it was blind."""
-        use = self.attack_mode != "attack" and self._skill_ok()
+        use = self._use_skill()
         self.tap(self.keys["skill"] if use else self.keys["attack"], after=0.0)
         self.last_attack = time.time()
         if use:
@@ -198,7 +198,7 @@ class Controller:
         while: the next swing then starts as soon as each one ends. Tapping instead gets ignored
         mid-windup (a slow weapon's swing is longer than SWING_GAP). Returns the key - let go
         with up(key)."""
-        use = self.attack_mode != "attack" and self._skill_ok()
+        use = self._use_skill()
         key = self.keys["skill"] if use else self.keys["attack"]
         self.down(key)
         self.last_attack = self._pressed = time.time()
@@ -222,6 +222,10 @@ class Controller:
                          # a Fighter lost Slash Blast 30 s into a run on Excavation Site I)
     SKILL_RETRY = 90     # s before trying the skill key again after giving up on it
 
+    def _use_skill(self):
+        """The skill key or the plain attack? (attack_mode: see hunt.attack_with)"""
+        return self.attack_mode != "attack" and (self._skill_ok() or self.attack_mode == "skill")
+
     def _skill_ok(self):
         """Use the skill key? Only while there's MP for it - and only if pressing it really
         spends MP. A character without that skill (a Beginner: no Slash Blast) would
@@ -241,7 +245,10 @@ class Controller:
             self._skill_mp_top, self._skill_tries = self.mp, -10 ** 6
             self._skill_proven = skill
         self._skill_tries = getattr(self, "_skill_tries", 0) + 1
-        if self._skill_tries > self.SKILL_PROOF:
+        if self._skill_tries > self.SKILL_PROOF and self.attack_mode == "skill":
+            print(f"skill key {skill!r}: {self.SKILL_PROOF} presses and MP never went down - is the spell on that key?")
+            self._skill_tries = -5 * self.SKILL_PROOF     # (say so again a good while later)
+        elif self._skill_tries > self.SKILL_PROOF:
             self.skill_off = True
             self._skill_retry_at = time.time() + self.SKILL_RETRY
             print(f"skill key {skill!r}: {self.SKILL_PROOF} presses and MP never went down - "
@@ -322,6 +329,73 @@ class Controller:
     HOP_EVERY = (3.0, 10.0)   # s of walking between random hops (a person hops now and then);
                               # counted across walks, so a trip of short walks hops too
     HOP_MIN_LEFT = 14.0       # minimap px still to walk: no hop closer to the goal than this
+
+    # ---- portals and doors
+    OVER = (1.0, 1.0, 2.0, 2.0, 3.25, 3.25)   # minimap px walked past the portal, each way in turn
+    COAST = 2.0        # minimap px kept from ledges and ropes: ~1.5 are still walked after we decide to stop
+    UP_ZONE = 4.5      # minimap px from the portal: Up is held from here on
+
+    def walk_over(self, x, gone, lo=-1e9, hi=1e9, where=None, unit=1.0, coast=None):
+        """When one press of Up on the portal at x didn't take (never as the first try: with Up held it
+        went on through the next portal, where one sets you down on another): walk across it and
+        back, a bit further each time, with Up held (and sent again on every look) until
+        gone(position) says it took us. The keys are let go at once then: with Up still down on
+        the other side it could take us straight back.
+        lo, hi: where Up may be held and the floor is ours (nav.up_room). where(): our (x, y), the
+        minimap position if not given. unit: what a minimap px is in the units of x (indoors x is
+        in screen px). False: not taken, or no room to walk about - the caller lines up instead."""
+        where = where or self.position
+        coast = self.COAST * unit if coast is None else coast
+        lo, hi = lo + coast, hi - coast
+        p = where()
+        if gone(p):
+            return True
+        if p is None or not lo <= x <= hi:
+            return False
+        at = p[0]
+        side = 1 if x - at > 0.3 * unit or (abs(x - at) <= 0.3 * unit and hi - x >= x - lo) else -1
+        try:
+            for over in self.OVER:
+                goal = min(hi, max(lo, x + side * over * unit))
+                d, other = ("right", "left") if side > 0 else ("left", "right")
+                self.up(other)
+                end = time.time() + 1.0 + abs(goal - at) / (5.0 * unit)
+                while (goal - at) * side > 0 and time.time() < end:
+                    if abs(at - x) <= self.UP_ZONE * unit and lo - coast <= at <= hi + coast:
+                        self.down("up")
+                    self.down(d)
+                    time.sleep(0.015)
+                    p = where()
+                    if gone(p):
+                        self.up("up")
+                        self.up(d)
+                        time.sleep(0.12)               # (a second look: one misread isn't a portal)
+                        if gone(where()):
+                            return True
+                    at = p[0] if p is not None else at
+                self.up(d)
+                side = -side
+            return False
+        finally:
+            for k in ("up", "left", "right"):
+                self.up(k)
+
+    @staticmethod
+    def jumped(p0, far, speed=9.0):
+        """gone() for walk_over: we're suddenly more than `far` away from where we were (walking
+        makes `speed` a second), so a portal put us there."""
+        last = [p0, time.time()]
+
+        def gone(p):
+            now = time.time()
+            if p is None or last[0] is None:
+                last[:] = [p or last[0], now]
+                return False
+            if max(abs(p[0] - last[0][0]), abs(p[1] - last[0][1])) > far + speed * (now - last[1]):
+                return True
+            last[:] = [p, now]
+            return False
+        return gone
 
     # the map's geometry from the game data (set by nav.Navigator; None = unknown map):
     # walls [(x, top, bottom)] and floors [(x0, y0, x1, y1)] in minimap px at grass level

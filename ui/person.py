@@ -28,7 +28,7 @@ class CharacterPage:
         p = abilities.plan_of(self.s)
         self.v_stat_on = tk.BooleanVar(value=p["on"])
         t.switch(c.body, "Add points after a level-up", self.v_stat_on, self.changed).pack(anchor="w", pady=(2, 0))
-        t.label(c.body, "Get to 21 always adds them, by the same goals.", 12, color=t.MIST).pack(anchor="w", padx=46)
+        t.label(c.body, "Only while training. Get to 21 never adds any.", 12, color=t.MIST).pack(anchor="w", padx=46)
         g = t.clear_frame(c.body)
         g.pack(fill="x", pady=(10, 0))
         g.columnconfigure(1, weight=1)
@@ -160,7 +160,8 @@ class CharacterPage:
         self.v_aoe_count, self.v_skill_only = tk.StringVar(), tk.BooleanVar()
         key = lambda name: lambda p: t.KeyButton(p, self.prof_vars[name], self.to_key, True, self.changed)
         rows.add("Attack skill", key("skill"), "No key: normal attacks only.")
-        rows.wide(t.switch(c.body, "Use only the skill (rest when MP runs out)", self.v_skill_only, self.changed))
+        self.sw_skill_only = rows.wide(t.switch(c.body, "Use only the skill (rest when MP runs out)", self.v_skill_only,
+                                                self.changed))
         rows.add("Group skill", key("aoe"), "A skill that hits several monsters (Slash Blast). Used when enough are "
                                            "bunched up next to you, on one side.")
         rows.add("... from this many monsters", lambda p: t.Stepper(p, self.v_aoe_count, self.changed, low=2, high=15))
@@ -208,10 +209,11 @@ class CharacterPage:
         rows = self.class_rows
         rows.show(self.row_weapon, melee)
         rows.show(self.sw_range, melee)
+        rows.show(self.sw_skill_only, melee)          # (a mage always does)
         self.sw_range.configure(text=f"Use the weapon's reach ({name}: {px:g} px)")
         rows.show(self.lbl_range, not (melee and self.v_range_auto.get()))
         t.put(self.lbl_range, text="Your own distance is used, so the weapon above changes nothing." if melee else
-              "Set it to how far your attack skill reaches.")
+              "Set it to how far your attack skill reaches. It's all this class uses: when MP runs out, it rests.")
 
     def load_class_fields(self):
         rng = config.range_of(self.s, self.v_profile.get())

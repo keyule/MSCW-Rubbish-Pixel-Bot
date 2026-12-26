@@ -23,6 +23,7 @@ class Window(unittest.TestCase):
     """One window for all tests of a class (building it takes a second): every test starts with
     the OLD settings and the fields as they were."""
     shown = False                                             # True: really on screen, but see-through
+    first = json.dumps(OLD)                                   # settings.json when the window opens
 
     @classmethod
     def setUpClass(cls):
@@ -32,7 +33,7 @@ class Window(unittest.TestCase):
             raise unittest.SkipTest(f"no screen to build a window on: {e}")
         folder = Path(tempfile.mkdtemp())
         cls.file, cls.hotkeys = folder / "settings.json", []
-        cls.file.write_text(json.dumps(OLD))
+        cls.file.write_text(cls.first)
         out = sys.stdout, sys.stderr                          # (the window takes them for its log)
         cls.addClassCleanup(lambda: setattr(sys, "stdout", out[0]) or setattr(sys, "stderr", out[1]))
         for thing, name, value in ((config, "SETTINGS", cls.file), (character, "FILE", folder / "characters.json"),
@@ -40,7 +41,7 @@ class Window(unittest.TestCase):
                                     types.SimpleNamespace(close=lambda: None)),
                                    (app.App, "watch_game", lambda self: None),
                                    (app.App, "covers_game", lambda self: False),
-                                   (app.ctk.CTk, "deiconify", app.ctk.CTk.deiconify if cls.shown else lambda self: None)):
+                                   (app.widgets.Window, "deiconify", app.widgets.Window.deiconify if cls.shown else lambda self: None)):
             cls.addClassCleanup(setattr, thing, name, getattr(thing, name))
             setattr(thing, name, value)
         cls.app = app.App()

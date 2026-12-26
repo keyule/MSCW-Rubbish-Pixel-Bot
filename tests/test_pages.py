@@ -1,6 +1,8 @@
 """The window's other pages: stat goals, the training plan, the header, profiles."""
-import unittest
 import threading
+import time
+import types
+import unittest
 
 from window import Path, Window, app, character
 
@@ -55,14 +57,21 @@ class Pages(Window):
         a.range_switched()
         self.assertEqual(a.v_range.get(), "50")
 
+    def test_a_mage_only_uses_its_skill(self):
+        for cls, skill, ticked, only in (("mage", "c", False, True), ("mage", "", False, False),
+                                         ("swordsman", "c", False, False), ("swordsman", "c", True, True)):
+            s = {"profile": cls, "profiles": {cls: {"skill": skill, "skill_only": ticked}}}
+            self.assertIs(app.only_skill(s), only, s)
+
     def test_a_mage_has_a_range_and_no_weapon_and_each_class_keeps_its_own(self):
         a = self.app
         a.v_range.set("50")
-        for cls, weapon, first in (("mage", False, "200"), ("swordsman", True, "50"), ("mage", False, "240")):
+        for cls, weapon, first in (("mage", False, "300"), ("swordsman", True, "50"), ("mage", False, "240")):
             a.v_profile.set(cls)
             a.switch_class()
             self.assertEqual((self.shows(a.row_weapon), self.shows(a.sw_range), a.v_range.get()), (weapon, weapon, first))
-            if first == "200":
+            self.assertEqual(self.shows(a.sw_skill_only), weapon)       # (a mage always uses only its skill)
+            if first == "300":
                 a.v_range.set("240")
             self.assertTrue(a.save_settings(), self.says())
             self.assertEqual((self.saved()["profile"], self.saved()["attack_range"]), (cls, float(a.v_range.get())))
@@ -102,6 +111,58 @@ class Pages(Window):
         self.app.start_or_stop()
         self.app.travel_thread.join(5)
         self.assertIsNone(self.app.driving())
+
+    def test_every_start_button_turns_into_stop(self):
+        """(Get to 21 ran without the window knowing: no Stop, and a second press started it twice.)"""
+        import capture
+        import controller
+        a, runs = self.app, []
+
+        def play(*_a, stop_event=None, **_k):                  # (whatever would press keys waits for Stop)
+            runs.append(stop_event)
+            stop_event.wait(10)
+            raise controller.Stopped("stopped by the user")
+        for thing, name, new in ((controller, "Controller", play), (a.g21, "run", play), (a.pipe, "new_file", lambda: Path("test.log")),
+                                 (capture, "focus", lambda *_: None), (capture, "Vision", lambda *_: types.SimpleNamespace(hwnd=0))):
+            self.addCleanup(setattr, thing, name, getattr(thing, name))
+            setattr(thing, name, new)
+        for name, press, button in (("get21", a.toggle_get21, a.btn_g21), ("travel", lambda: a.toggle_travel("010004000"), a.btn_go),
+                                    ("learn", a.toggle_learn, a.btn_learn), ("points", a.points_now, a.btn_points)):
+            for again in (press, a.start_or_stop):             # its own button, and the big one (= the hotkey)
+                with self.subTest(name=name, stopped_with=again.__name__):
+                    runs.clear()
+                    press()
+                    end = time.time() + 20
+                    while not runs and time.time() < end:
+                        time.sleep(0.01)
+                    a.refresh_header()
+                    self.assertEqual(a.driving(), name)
+                    self.assertIn("Stop", button.cget("text"))
+                    self.assertEqual(a.btn_start.cget("text"), "Stop")
+                    again()
+                    getattr(a, f"{name}_thread").join(5)
+                    a.refresh_header()
+                    self.assertIsNone(a.driving())
+                    self.assertEqual((len(runs), a.btn_start.cget("text")), (1, "Start"))
+                    self.assertNotIn("Stop", button.cget("text"))
+
+    def test_picking_the_first_job(self):
+        a, g = self.app, self.app.g21
+        self.addCleanup(lambda: g.use_job(g.load_job()))
+        file = self.file.parent / "job.txt"
+        self.addCleanup(setattr, g, "JOB_FILE", g.JOB_FILE)
+        g.JOB_FILE = file
+        a.refresh_get21()
+        self.assertIn("pick it above", a.g21_list.get(13))
+        for shown, job, town in (("Mage", "mage", "Ellinia"), ("Warrior", "warrior", "Perion")):
+            a.pick_g21_job(shown)
+            self.assertEqual((file.read_text(), g.load_job()), (job, job))
+            self.assertIn(f"taxi to {town}", a.g21_list.get(12))
+            self.assertIn(f"{town}: ", a.g21_list.get(13))
+            self.assertEqual("class mage" in a.lbl_g21_prof.cget("text"), job == "mage")
+        self.assertEqual(set(g.JOBS), {"warrior", "mage"})
+        file.write_text("thief")                               # (a slip by hand)
+        self.assertIsNone(g.load_job())
 
     def test_a_failed_start_says_why_on_every_page(self):
         def no_game(*a, **k):

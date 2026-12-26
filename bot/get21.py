@@ -3,6 +3,7 @@
     python bot/get21.py                 # work out where we are and carry on from there
     python bot/get21.py --jump=alt      # a different jump key than the profile's (default Space)
     python bot/get21.py --potion=delete # the key with HP potions (Eggs...) on it: drunk below 50% HP
+    python bot/get21.py --job=mage      # the first job: warrior or mage (remembered, as on the app's page)
     python bot/get21.py --where         # only say which map and stage this is, press nothing
 
 Every stage belongs to one map (or a few). When it starts, the bot reads the map from the
@@ -38,9 +39,9 @@ if __name__ == "__main__":
     # hunt.py and stage_brain.py import get21: give them this module, not a second copy of it
     # (the copy's Died wasn't the one caught here: the character died and the run crashed)
     sys.modules["get21"] = sys.modules["__main__"]
-import abilities
 import character
 import travel
+import weapon_reach
 import wzmaps
 from capture import hp_fraction, mp_fraction
 
@@ -833,14 +834,18 @@ def apply_profile(run):
             return d
     hp_key = (s.get("potion_key") or "").strip().lower()
     mp_key = (s.get("mp_potion_key") or "").strip().lower()
-    cls = s.get("profile") or "swordsman"
+    cls = getattr(run, "cls", None) or s.get("profile") or "swordsman"
     skill = (((s.get("profiles") or {}).get(cls) or {}).get("skill") or "").strip().lower()
     rules = dict(s.get("mob_rules") or {})
+    run.spell_range = None
+    if skill and cls not in weapon_reach.MELEE:       # from afar, and nothing but the skill: a wand hits
+        run.spell_range = float(weapon_reach.range_of(s, cls))                      # softly, and up close
+        rules = {k: v for k, v in rules.items() if v == "skip"}
     run.hp_pot = (hp_key, frac("hp_potion_at", 0.5)) if hp_key else None
     run.mp_pot = (mp_key, frac("mp_potion_at", 0.35)) if mp_key else None
     run.skill, run.mob_rules = skill or None, rules
     run.use_profile = True
-    sig = (run.hp_pot, run.mp_pot, skill, tuple(sorted(rules.items())))
+    sig = (run.hp_pot, run.mp_pot, skill, run.spell_range, tuple(sorted(rules.items())))
     if sig != getattr(run, "_profile_sig", None):
         first = getattr(run, "_profile_sig", None) is None
         run._profile_sig = sig
@@ -849,7 +854,8 @@ def apply_profile(run):
         sk = [k.replace("_", " ") for k, v in rules.items() if v == "skill"]
         skp = [k.replace("_", " ") for k, v in rules.items() if v == "skip"]
         run.log(f"[get21] settings {'from' if first else 'changed in'} profile '{s.get('_name')}': {pots}; "
-                + (f"skill {skill} on everything except plain-attack ones"
+                + (f"skill {skill} on everything, from {run.spell_range:g} px" if run.spell_range else
+                   f"skill {skill} on everything except plain-attack ones"
                    + (f" (set to Skill: {', '.join(sk)})" if sk else "") if skill else "no skill")
                 + (f"; skipping {', '.join(skp)}" if skp else ""))
 
@@ -1019,14 +1025,6 @@ def check_dead(run, frame=None):
     time.sleep(3.0)                                   # the town loading in
     raise Died()
 
-# -- ability points --
-def add_points(run):
-    """A level-up: the new points go where the profile's Character page says (all into STR if
-    nothing was set there)."""
-    frame = run.c.vision.frame()
-    abilities.spend(run.c, abilities.plan_of(profile_settings()), run.log,
-                    level=character.read_level(frame), who=current_character())
-
 
 class Run:
     """What the stages share: the controller, the log, Stop, and (made when first needed) the
@@ -1038,6 +1036,7 @@ class Run:
         self.shots = 0
         # what a stage may use (apply_profile fills these from the app's settings)
         self.use_profile, self.hp_pot, self.mp_pot, self.skill, self.mob_rules = False, None, None, None, {}
+        self.cls = self.spell_range = None    # ("mage" once we know we are one; px it hits from)
         self.level = None                 # (set while training: Level reads it off the status bar)
 
     def stopped(self):
@@ -1083,11 +1082,13 @@ class Run:
     def nav(self):
         _install_explorer()
         from explore import Explorer
-        from nav import Navigator
-        n = Navigator(self.c)
+        from nav import navigator
+        n = navigator(self.c)
         e = Explorer(self.c, n, climb_source=lambda f: [], verbose=True)
         e.log = self.log
         return n, e
+
+    LOST_S = 3.0           # s standing on no floor we know before stepping aside
 
     def goto(self, n, e, wx, wy, tol=1.5, timeout=180, why="", fight=False):
         """Walk (and climb/jump, with the explorer's planner) to world point (wx, wy): the floor
@@ -1112,10 +1113,13 @@ class Run:
             self.log(f"  [get21] no floor under {why or (wx, wy)}")
             return False
         end = time.time() + timeout
+        lost, aside = None, 0                          # since when we stand on no floor we know, steps taken
         n.off_rope_top()                               # (stopped mid-climb the last time)
         while time.time() < end and not self.stopped():
             e.observe()
             p, cur = e.here()
+            if cur is not None:
+                lost, aside = None, 0
             if cur is not None and cur.id == target.id:
                 if p is not None and abs(p[0] - px) <= tol:
                     self.c.release_all()
@@ -1130,8 +1134,16 @@ class Run:
                     n.off_rope_top()                   # (the arrow did nothing: still on the ladder?)
                 continue
             if cur is None:
-                if not n.get_off_climbable():
+                if not e.get_off():
                     e.settle(timeout=1.0)
+                lost = lost or time.time()
+                if p is not None and time.time() - lost > self.LOST_S:
+                    # (12-26: two minutes on a branch that was missing from its floors)
+                    aside += 1
+                    off = (3 + 2 * aside) * (1 if aside % 2 else -1)
+                    self.log(f"  [get21] no floor I know here ({p[0]:.1f}, {p[1]:.1f}) - a few steps to the {'right' if off > 0 else 'left'}")
+                    self.c.move_to(p[0] + off, tol=1.0, timeout=3)
+                    lost = time.time()
                 continue
             e.target = target
             e.walk_tick = walk_tick                    # (without one it walks in 5 px steps)
@@ -1168,7 +1180,7 @@ class Run:
             self.shot(f"dialog{i}")
             if ui_find(f, "npc_yes"):
                 # a YES / NO page (a taxi, a ship - it costs mesos and moves us): never by
-                # accident. Stages that want it say YES themselves (shanks_sail, phil_taxi)
+                # accident. Stages that want it say YES themselves (shanks_sail, taxi)
                 self.log("  [get21] a YES / NO page - not this time (end chat)")
                 c.tap("esc")
                 return "declined"
@@ -1294,6 +1306,8 @@ def punch_sentinel(run, pu, finder, h, tries=5):
             time.sleep(0.08)
         if gone >= 3:
             break
+        if t is None:                                           # (Stop was pressed while looking)
+            return False
         hx, hy = t[0], t[1]
     else:
         return False
@@ -1497,12 +1511,10 @@ def train_to(level):
         seen, run.level = [now], now
 
         def done():
-            # every level up: the new ability points (the hunt asks this every
-            # few seconds, between fights)
+            # (the hunt asks this every few seconds, between fights)
             got = lv.read(run.c.vision.frame())
             if got is not None and got > seen[0]:
                 seen[0] = run.level = got
-                add_points(run)
             return (got or 0) >= level
 
         if now < level:
@@ -1773,10 +1785,32 @@ def amherst(run, mid):
     return go(run, amh, "000000050")
 
 
-def mai_counts(run):
+class SureCounts:
+    """How far each thing of a quest has got (.best): the highest count that READS readings of the
+    Quest Helper in a row reached. A line one picture misses mustn't hide that it was done - but
+    going by the highest number ever read, one misread too high (10 for 1) counted as done, and it
+    walked off to hand in an unfinished quest."""
+    READS = 3
+
+    def __init__(self):
+        self.best, self._seen, self._last = {}, {}, None
+
+    def add(self, reading, counts):
+        """counts: {what: have}, taken from `reading` (read_helper's: while hunting it hands out the
+        same one until the next is ready - that is one reading, not two)."""
+        if reading is self._last:
+            return
+        self._last = reading
+        for k, have in counts.items():
+            seen = self._seen[k] = (self._seen.get(k, []) + [have])[-self.READS:]
+            if len(seen) == self.READS:
+                self.best[k] = max(self.best.get(k, 0), min(seen))
+
+
+def mai_counts(run, q=None):
     """{"blue": (have, need), "shroom": ..., "red": ...} for Mai's Training from the Quest
-    Helper, or None when it isn't listed."""
-    q = read_helper(run)
+    Helper (q: what read_helper read), or None when it isn't listed."""
+    q = q or read_helper(run)
     # (not "Mai's Final Training": its Orange Mushroom read as this one's Shroom, and it
     # hunted A Split Road for it)
     if not any("mai" in t.lower() and "train" in t.lower() and "final" not in t.lower()
@@ -1829,28 +1863,24 @@ def split_road_back(run, mid):
         # handed in, but her next quest wasn't taken (once the pointer hid the ACCEPT button)
         log("[get21] neither Mai's Training nor her Final Training listed - asking Mai")
         return get_mai_final(run, mid)
-    lv = Level(log)
-    seen = [lv.read(run.c.vision.frame()) or 0]
     last = [0.0, None]
-    best = {}
+    sure = SureCounts()
 
     def done():
-        got = lv.read(run.c.vision.frame())
-        if got is not None and got > seen[0]:
-            seen[0] = got
-            add_points(run)
-        m = mai_counts(run)
+        q = read_helper(run)
+        m = mai_counts(run, q)
         if m and m != last[1]:
             last[1] = m
             log(f"  [get21] Mai's Training: {m}")
-        # keep the best count each monster has shown: a line misread or skipped on one
-        # frame shouldn't hide that it already reached its target
-        for k, (h, _) in (m or {}).items():
-            if h <= MAI_NEED[k]:                         # (ignore misreads like 100/10)
-                best[k] = max(best.get(k, 0), h)
-        return all(best.get(k, 0) >= nd for k, nd in MAI_NEED.items())
+        sure.add(q, {k: h for k, (h, _) in (m or {}).items() if h <= MAI_NEED[k]})   # (not misreads like 100/10)
+        return all(sure.best.get(k, 0) >= nd for k, nd in MAI_NEED.items())
 
-    if not done():
+    for _ in range(SureCounts.READS):                    # (done already, after a restart?)
+        ready = done()
+        if ready:
+            break
+        time.sleep(0.5)
+    if not ready:
         if not hunt_mobs(run, until=done):
             log("[get21] the hunt stopped before Mai's Training was done")
             return False
@@ -2032,9 +2062,8 @@ def _field_key(what):
     return None
 
 
-def field_counts(run):
-    """{"mush"/"shell"/"cap": have} read off the Quest Helper this frame (only what reads)."""
-    q = read_helper(run)
+def field_counts(q):
+    """{"mush"/"shell"/"cap": have} from what read_helper read (only what reads)."""
     got = {}
     for have, need, what in q["counts"]:
         k = _field_key(what)
@@ -2051,7 +2080,8 @@ def mai_final(run, mid):
     log = run.log
     lv = Level(log)
     seen = [lv.read(run.c.vision.frame()) or 0]
-    best = {}
+    sure = SureCounts()
+    best = sure.best
     have_final = has_quest(run, "final")
     if not have_final or not has_quest(run, "biggs"):
         retick_quests(run, MAI, BIGGS)
@@ -2083,8 +2113,8 @@ def mai_final(run, mid):
         return True
 
     def update():
-        for k, h in field_counts(run).items():
-            best[k] = max(best.get(k, 0), h)
+        q = read_helper(run)
+        sure.add(q, field_counts(q))
 
     def all_in():
         return all(best.get(k, 0) >= n for k, n in FIELD_NEED.items()
@@ -2094,7 +2124,6 @@ def mai_final(run, mid):
         v = lv.read(run.c.vision.frame())
         if v is not None and v > seen[0]:
             seen[0] = v
-            add_points(run)
         return seen[0] >= STOP_LEVEL
 
     last = [None]
@@ -2186,7 +2215,7 @@ def shanks_sail(run, mid):
         log("[get21] Biggs's or Mai's quest is still listed - finishing stage 11 first")
         if not mai_final(run, mid):
             return False
-        mid, _ = where()
+        mid, _ = _where_soon(run)
         mid = mid or SOUTHPERRY
     # only at level 10+ (the user's rule): under it, train on A Split Road first
     lv = Level(log)
@@ -2260,7 +2289,7 @@ def shanks_sail(run, mid):
         while time.time() < end:
             c.check_stop()
             time.sleep(2.0)
-            got, name = where()
+            got, name = _map_now()                       # (the ship's loading screen: nothing to read)
             if got == LITH_HARBOR:
                 c.vision.minimap = None
                 log("[get21] landed in Lith Harbor - Victoria Island")
@@ -2316,10 +2345,10 @@ def screen_lines(frame, box, scale=1.0):
     return out
 
 
-def _click(c, x, y):
+def _click(c, x, y, clicks=1):
     sys.path.insert(0, str(ROOT / "tools"))
     from mouse import Mouse
-    Mouse(vision=c.vision, focus_window=False).click(x, y, jitter=0)
+    Mouse(vision=c.vision, focus_window=False).click(x, y, clicks=clicks, jitter=0)
     time.sleep(0.15)
     park_mouse(c)
 
@@ -2332,8 +2361,40 @@ def _map_now():
         return None, None
 
 
+def _where_soon(run, wait=15.0):
+    """where(), looking again for up to `wait` s: a loading screen (after a revive, say) shows neither
+    a minimap nor a title. (None, None) if it stays that way."""
+    end = time.time() + wait
+    while True:
+        got = _map_now()
+        if got[0] or time.time() >= end or run.stopped():
+            return got
+        time.sleep(0.5)
+
+
 def _bright(frame):
     return float(frame[100:600, 300:1080].mean()) > 40          # (a loading screen is black)
+
+
+def _dark(frame):
+    return float(frame[100:600, 300:1080].mean()) < 10
+
+
+def through_door(run, door, nudge, what, hold=False, timeout=180):
+    """Walk to a door (world px) and press Up once, `nudge` minimap px beside it. hold (that didn't
+    take before): walk across it with Up held first (travel.walk_out). False if we didn't get to
+    it. Whether we're in, the caller sees: these rooms have no minimap."""
+    n, e = run.nav()
+    if not run.goto(n, e, *door, tol=1.5, timeout=timeout, why=what, fight=True):
+        return False
+    _, cur = e.here()
+    x = n.wz_tf.x(door[0])
+    if not hold or cur is None or not travel.walk_out(run.c, n, x, (cur.x0, cur.x1)):
+        run.c.move_to(x + nudge, tol=0.5, timeout=6)
+        run.c.nudge_to(x + nudge, tol=0.5)
+        time.sleep(0.2)
+        run.c.tap("up", hold=0.35, after=0.1)
+    return True
 
 
 def lith_enter_store(run):
@@ -2342,12 +2403,8 @@ def lith_enter_store(run):
     Up again inside, right on the way-out door, and walked back out.)"""
     c, log = run.c, run.log
     for tries, nudge in enumerate((0.0, 0.5, -0.5, 1.0)):
-        n, e = run.nav()
-        if not run.goto(n, e, STORE_DOOR[0] + nudge * 16, STORE_DOOR[1], tol=1.0,
-                        why="the Department Store door", fight=True):
+        if not through_door(run, STORE_DOOR, nudge, "the Department Store door", hold=tries > 0):
             continue
-        time.sleep(0.2)
-        c.tap("up", hold=0.35, after=0.1)
         end = time.time() + 6
         while time.time() < end:
             time.sleep(0.5)
@@ -2362,27 +2419,56 @@ def lith_enter_store(run):
     return False
 
 
-def _walk_screen_x(run, goal, timeout=8):
-    """Indoors with no minimap: walk until the character's screen x passes goal."""
+COAST_PX = 21.0       # screen px still walked after we let go of the key (the picture is ~0.1 s old)
+WALK_PX_S = 125.0     # screen px/s walking (game_physics.py)
+
+
+def _walk_screen_x(run, goal, tol=6, timeout=8):
+    """Indoors with no minimap: walk to the character's screen x = goal. The key is let go early,
+    by what the character still walks on after that (measured every time); short taps do the
+    rest. Returns where it stands now (screen x, y), or None if it can't be seen."""
     c = run.c
-    me = run.player(c.vision.frame())
-    if not me:
-        return None
-    d = "left" if goal < me[0] else "right"
-    c.down(d)
     end = time.time() + timeout
-    try:
-        while time.time() < end:
-            c.check_stop()
-            me = run.player(c.vision.frame())
-            if me and (me[0] <= goal if d == "left" else me[0] >= goal):
-                break
-            time.sleep(0.03)
-    finally:
-        c.up(d)
-        c.release_all()
-    time.sleep(0.4)
-    return run.player(c.vision.frame())
+    me = run.player(c.vision.frame())
+    while me and abs(goal - me[0]) > tol and time.time() < end:
+        c.check_stop()
+        d, s = ("right", 1) if goal > me[0] else ("left", -1)
+        left = (goal - me[0]) * s
+        if left <= 40:
+            c.tap(d, hold=max(0.03, left / WALK_PX_S), after=0.0)
+        else:
+            coast, x = getattr(run, "coast", COAST_PX), None
+            c.down(d)
+            try:
+                while time.time() < end and (x is None or (goal - x) * s > coast):
+                    c.check_stop()
+                    time.sleep(0.01)
+                    me = run.player(c.vision.frame())
+                    x = me[0] if me else x
+            finally:
+                c.up(d)
+                c.release_all()
+        time.sleep(0.35)                             # (until it stands, and the picture shows it)
+        me = run.player(c.vision.frame())
+        if me and left > 40 and x is not None and 0 <= (me[0] - x) * s <= 60:
+            run.coast = 0.5 * coast + 0.5 * (me[0] - x) * s
+    return me
+
+
+def _walk_out_of_room(run, door_x, lo=-1e9, hi=1e9, hold=False):
+    """Indoors with no minimap: stand on the door at screen x door_x and press Up once. hold (that
+    didn't take before): first over it and back with Up held, until the screen goes black or the
+    character is suddenly somewhere else, if there's room for it (lo, hi = the floor's ends)."""
+    c, seen = run.c, [None]
+
+    def look():
+        seen[0] = c.vision.frame()
+        return run.player(seen[0])
+    moved = c.jumped(look(), 90, speed=150)
+    if not hold or not c.walk_over(door_x, lambda p: _dark(seen[0]) or moved(p), lo, hi, where=look, unit=16.0,
+                       coast=getattr(run, "coast", COAST_PX) + 3):
+        _walk_screen_x(run, door_x)
+        c.tap("up", hold=0.35, after=0.1)
 
 
 def _mesos(frame):
@@ -2394,6 +2480,11 @@ def _mesos(frame):
     return None
 
 
+# a room of one screen doesn't scroll: the game draws it in the middle of the window, so a place in
+# it is always at the same screen x, wherever we stand (Mina on every picture of the store: 433)
+ROOM_MID = 691                        # screen x of the room's world x 0
+STORE_OUT = 300                       # world x of the store's way out (portal out01)
+MINA_STAND = 42                       # px right of Mina we stand to talk to her
 SHOP_LIST = (500, 352, 668, 592)      # Mina's buy list (screen px, shop open)
 SHOP_DOWN = (677, 582)                # its down arrow
 SHOP_BUY = (646, 268)                 # BUY ITEM
@@ -2407,11 +2498,9 @@ def buy_lith_scroll(run):
     if not me:
         log("[get21] can't see the character in the store")
         return False
-    # we came in on the door (out01, world x 300) and the room is one screen: Mina's screen x
-    shift = me[0] - 300
-    mina = npc(LITH_STORE, "Mina")
+    at_mina = ROOM_MID + npc(LITH_STORE, "Mina")["x"] + MINA_STAND
     log("[get21] walking to Mina")
-    _walk_screen_x(run, mina["x"] + shift + 60)
+    _walk_screen_x(run, at_mina)
     shop = None
     for _ in range(3):
         park_mouse(c)
@@ -2423,7 +2512,7 @@ def buy_lith_scroll(run):
                 break
         if shop:
             break
-        _walk_screen_x(run, mina["x"] + shift + 30)
+        _walk_screen_x(run, at_mina - 30)
     if not shop:
         log("[get21] Mina's shop didn't open")
         return False
@@ -2468,31 +2557,28 @@ def buy_lith_scroll(run):
     return ok
 
 
-def lith_leave_store(run):
-    """Walk right onto the store's door (out01) and go out to Lith Harbor."""
-    c, log = run.c, run.log
-    me = run.player(c.vision.frame())
-    if not me:
-        return False
-    # we stand just right of Mina (her x + 60); the door (out01) is at world x 300
-    mina = npc(LITH_STORE, "Mina")
-    door = me[0] + (300 - (mina["x"] + 60))
-    for _ in range(3):
-        _walk_screen_x(run, door - 4)
-        c.tap("up", hold=0.35, after=0.1)
-        end = time.time() + 8
-        while time.time() < end:
-            time.sleep(0.5)
-            if _map_now()[0] == LITH_HARBOR:
-                c.vision.minimap = None
-                log("[get21] back out in Lith Harbor")
-                return True
-        door += 8
+def _came_out(run, town, wait=8.0):
+    """Up was pressed on the way out of a room: True once we're in `town`."""
+    end = time.time() + wait
+    while time.time() < end:
+        time.sleep(0.5)
+        if _map_now()[0] == town:
+            run.c.vision.minimap = None
+            run.log(f"[get21] back out in {wzmaps.index()[town]['name']}")
+            return True
     return False
 
 
-def phil_taxi(run, to_word="perion"):
-    return taxi(run, LITH_HARBOR, "Phil", to_word)
+def lith_leave_store(run):
+    """Walk onto the store's door (out01), from anywhere in the room, and go out to Lith Harbor."""
+    if not run.player(run.c.vision.frame()):
+        run.log("[get21] can't see the character in the store")
+        return False
+    for tries, off in enumerate((0, 8, -8)):
+        _walk_out_of_room(run, ROOM_MID + STORE_OUT + off, hold=tries > 0)
+        if _came_out(run, LITH_HARBOR):
+            return True
+    return False
 
 
 def taxi(run, mid, who, to_word):
@@ -2557,8 +2643,9 @@ def taxi(run, mid, who, to_word):
 def lith_harbor(run, mid):
     """Lith Harbor (the user's list): take quests from Phil (and hand his Phil's Call straight
     back in - it's a talk-to-him quest), Teo and Olaf; buy a Return Scroll to Lith Harbor from
-    Mina in the Department Store; then Phil's taxi to Perion. Parts already done are noted in
-    STEPS_FILE, so a restart (a rest on the way, a death) carries on where it was."""
+    Mina in the Department Store; then Phil's taxi to the town of the job picked on the app's page
+    (JOBS). None picked: it stays here. Parts already done are noted in STEPS_FILE, so a restart
+    (a rest on the way, a death) carries on where it was."""
     c, log = run.c, run.log
     run.fighter.log = log
     me = 13
@@ -2605,16 +2692,30 @@ def lith_harbor(run, mid):
         if not lith_leave_store(run):
             log("[get21] couldn't get out of the store")
             return False
-    return phil_taxi(run, "perion")
+    j = JOBS.get(load_job())
+    if j is None or _is_beginner(c) is False:                   # (no job picked, or it has one already)
+        return True
+    return taxi(run, LITH_HARBOR, "Phil", j["city"].lower())
 
 
-# ---- stage 14: Perion - Ayan's and Silas Irons's quests, warrior job, the cab to Henesys -----
+# ---- stage 14: the first job, in the town of the one picked on the app's page, then the cab to Henesys
+JOB_STAGE = 13                # the last one before it: ends with the taxi there
+JOB_FILE = ROOT / "logs" / "get21_job.txt"       # the job picked
 SANCTUARY = "010004003"       # Warriors' Sanctuary (Dances with Balrog): no minimap box there
 HENESYS = "010001000"
 SANCTUARY_DOOR = (1984, -107)  # Perion portal in02, at the very top of the town (world px)
 JOB_BOX = (372, 766, 500, 782)  # the job name beside the level, bottom left ("Beginner")
-SANCT_TALK_X = 470            # Sanctuary screen x (one fixed screen): in front of his pedestal
-SANCT_DOOR_X = 938            # ... and its door, on two steps above the floor
+SANCT_TALK_X = 455            # Sanctuary screen x (one fixed screen): in front of his pedestal
+SANCT_DOOR_X = 938            # ... and its door, on a platform (feet at y 538) over two steps (560, 582)
+SANCT_TOP_Y = 549
+SANCT_TOP = (897, 977)        # ... the platform's ends
+ELLINIA = "010002000"
+LIBRARY = "010002003"         # Magic Library (Grendel the Really Old): no minimap box either
+LIBRARY_DOOR = (334, -3987)   # Ellinia portal jobin00, at the very top of the town (world px)
+LIBRARY_OUT = 253             # world x of the library's way out (portal jobout00), on its one long floor,
+LIBRARY_WALL = 339            # ... and of the wall right of it
+GRENDEL = (684, 370)          # he floats over the middle of the floor (screen px)
+CLIMB_S = 400                 # s for the way up a town to a door at its top
 
 
 def job_name(frame):
@@ -2623,25 +2724,29 @@ def job_name(frame):
     return t or None
 
 
-def _is_beginner(c):
+def _job(c):
+    """job_name(), looking a few times."""
     for _ in range(3):
         j = job_name(c.vision.frame())
         if j:
-            return "begin" in j.lower()
+            return j.lower()
         time.sleep(0.3)
     return None
+
+
+def _is_beginner(c):
+    j = _job(c)
+    return None if j is None else "begin" in j
 
 
 def enter_indoor(run, door, inside, what):
     """Walk to a door (world px) and press Up: True once on `inside` (a room with no minimap box,
     told by its title bar - travel's portal code waits for a minimap that never comes)."""
     c, log = run.c, run.log
+    missed = False
     for tries, nudge in enumerate((0.0, 0.5, -0.5, 1.0)):
-        n, e = run.nav()
-        if not run.goto(n, e, door[0] + nudge * 16, door[1], tol=1.0, why=what, fight=True):
+        if not through_door(run, door, nudge, what, hold=missed, timeout=CLIMB_S):
             continue
-        time.sleep(0.2)
-        c.tap("up", hold=0.35, after=0.1)
         end = time.time() + 6
         while time.time() < end:
             time.sleep(0.5)
@@ -2649,29 +2754,37 @@ def enter_indoor(run, door, inside, what):
                 log(f"[get21] inside {wzmaps.index()[inside]['name']}")
                 c.vision.minimap = None
                 return True
+        missed = True
         log(f"  [get21] Up at the {what} didn't take us in ({tries + 1}/4)")
     return False
 
 
-def sanctuary_job(run):
-    """In the Warriors' Sanctuary: walk to Dances with Balrog, YES to becoming a Warrior, read
-    through, close the Skill window it opens. True if the job now isn't Beginner."""
+def ask_for_job(run, who, at=None, click=None):
+    """In a job instructor's room (one fixed screen): YES to the job, read through, close the Skill
+    window it opens. at: the screen x to walk to first, for the chat key. click: where the instructor is
+    on screen, for a room where we can't see ourselves (leave_library) - a double click from the door,
+    else the chat key, else that from below them. True if the job now isn't Beginner."""
     c, log = run.c, run.log
-    me = run.player(c.vision.frame())
-    if not me:
-        log("[get21] can't see the character in the Sanctuary")
-        return False
-    # the room is one fixed screen: the door (out02) at screen x 938, him on a pedestal at the
-    # left - the ground in front of it (x ~445-470) is close enough to talk
-    goal = SANCT_TALK_X
-    log("[get21] walking to Dances with Balrog")
-    _walk_screen_x(run, goal)
-    for attempt in range(3):
-        park_mouse(c)
-        c.tap(c.keys.get("npc", "n"))
+    if at is not None:
+        if not run.player(c.vision.frame()):
+            log(f"[get21] can't see the character in {who}'s room")
+            return False
+        log(f"[get21] walking to {who}")
+        _walk_screen_x(run, at)
+    for attempt in range(4):
+        if click and attempt in (0, 3):
+            log(f"[get21] clicking on {who}")
+            _click(c, *click, clicks=2)
+        else:
+            if click and attempt == 2:
+                _walk_blind(c, click[0] - ROOM_MID - LIBRARY_OUT)
+            park_mouse(c)
+            c.tap(c.keys.get("npc", "n"))
         time.sleep(1.5)
         if not ui_find(c.vision.frame(), "npc_endchat"):
-            _walk_screen_x(run, goal - 30)
+            log(f"  [get21] no answer from {who}")
+            if at is not None:
+                _walk_screen_x(run, at - 30)
             continue
         for i in range(12):
             f = c.vision.frame()
@@ -2679,7 +2792,7 @@ def sanctuary_job(run):
                 break
             run.shot(f"job{i}")
             if ui_find(f, "npc_yes"):
-                log("  [get21] Dances with Balrog: YES - becoming a Warrior")
+                log(f"  [get21] {who}: YES to the job")
                 c.tap("y")
             elif ui_find(f, "npc_accept"):
                 c.tap("y")
@@ -2690,44 +2803,58 @@ def sanctuary_job(run):
     time.sleep(1.0)
     _click(c, 1251, 98)                     # the Skill window's X (it opens on the job change)
     time.sleep(0.5)
-    b = _is_beginner(c)
-    log(f"[get21] job now: {job_name(c.vision.frame())}")
-    return b is False
+    j = _job(c)
+    log(f"[get21] job now: {j}")
+    return j is not None and "begin" not in j
+
+
+def _walk_blind(c, px):
+    """Walk px screen px (+ = right), by time."""
+    end, key = time.time() + abs(px) / WALK_PX_S, "right" if px > 0 else "left"
+    c.down(key)
+    try:
+        while time.time() < end:
+            c.check_stop()
+            time.sleep(0.01)
+    finally:
+        c.up(key)
+    time.sleep(0.35)
+
+
+def leave_library(run):
+    """In the Magic Library the floor is so low on screen that the chat box and the quick slots cover our
+    name tag nearly everywhere (12-26: "can't see the character", standing on the door). We come in on
+    the way out: one Up right there. Didn't take: from the wall beside it back to it, by time."""
+    c, door = run.c, ROOM_MID + LIBRARY_OUT
+    for off in (None, 0, 8, -8):
+        if off is not None:
+            _walk_blind(c, 2 * LIBRARY_WALL + 40)
+            _walk_blind(c, LIBRARY_OUT - LIBRARY_WALL + off)
+            if any(run.player(c.vision.frame()) for _ in range(4)):     # (it does show now and then)
+                _walk_screen_x(run, door + off)
+        c.tap("up", hold=0.35, after=0.1)
+        if _came_out(run, ELLINIA):
+            return True
+    return False
 
 
 def leave_sanctuary(run):
-    """The Sanctuary's door (out02) sits on two steps above the floor: from the left, hold
-    right and jump up them, then Up on the door."""
+    """The Sanctuary's door (out02) is on a platform two steps above the floor. The steps are
+    right above each other: stand under the door, jump straight up onto them, and Up."""
     c, log = run.c, run.log
-    me = run.player(c.vision.frame())
-    if not me:
-        return False
-    door_x = SANCT_DOOR_X
-    J = c.keys["jump"]
-    for attempt in range(4):
-        _walk_screen_x(run, door_x - 98)
-        c.down("right")
-        t0 = time.time()
-        try:
-            while time.time() - t0 < 1.6:
-                c.check_stop()
-                me = run.player(c.vision.frame())
-                if me and me[1] < 565 and me[0] >= door_x - 13:
-                    break
-                if me and me[0] >= door_x - 70 and me[1] > 590:
-                    c.tap(J, hold=0.08, after=0.0)
-                    time.sleep(0.35)
-                time.sleep(0.03)
-        finally:
-            c.up("right")
-            c.release_all()
-        time.sleep(0.5)
-        me = run.player(c.vision.frame())
-        if not me or me[1] >= 565:
-            continue                                 # still at the bottom of the steps
-        if abs(me[0] - door_x) > 10:
-            _walk_screen_x(run, door_x)
-        c.tap("up", hold=0.35, after=0.1)
+    up = lambda p: p is not None and p[1] < SANCT_TOP_Y
+    for tries, nudge in enumerate((0, 0, 6, -6, 0)):
+        me = _walk_screen_x(run, SANCT_DOOR_X + nudge)
+        for _ in range(4):
+            if up(me):
+                break
+            c.tap(c.keys["jump"])
+            time.sleep(0.9)
+            me = run.player(c.vision.frame())
+        if not up(me):
+            log(f"  [get21] couldn't get up to the door (at {me})")
+            continue
+        _walk_out_of_room(run, SANCT_DOOR_X + nudge, *SANCT_TOP, hold=tries > 0)
         end = time.time() + 6
         while time.time() < end:
             time.sleep(0.5)
@@ -2735,43 +2862,91 @@ def leave_sanctuary(run):
                 c.vision.minimap = None
                 log("[get21] back out in Perion")
                 return True
+        log(f"  [get21] Up at the door didn't take us out (at {me}, the door is at x={SANCT_DOOR_X})")
     return False
 
 
-def perion(run, mid):
-    """Perion (the user's list): Ayan's quest, Silas Irons's quest, the warrior job from Dances
-    with Balrog in the Warriors' Sanctuary, then the Regular Cab to Henesys."""
+# Each job of the picker on the app's page. at: where to stand for the instructor (screen x)
+JOBS = {
+    "warrior": {"city": "Perion", "town": PERION, "room": SANCTUARY, "door": SANCTUARY_DOOR,
+                "who": "Dances with Balrog", "quests": (("Ayan", "stump horror"), ("Silas Irons", "silas")),
+                # (him on a pedestal at the left: the ground in front of it is close enough to talk)
+                "at": SANCT_TALK_X, "click": None, "leave": leave_sanctuary,
+                "does": "Perion: Ayan's and Silas's quests, warrior job, cab to Henesys"},
+    "mage": {"city": "Ellinia", "town": ELLINIA, "room": LIBRARY, "door": LIBRARY_DOOR,
+             "who": "Grendel the Really Old", "quests": (), "at": None, "click": GRENDEL, "leave": leave_library,
+             "does": "Ellinia: up to the Magic Library, mage job, cab to Henesys"},
+}
+
+
+def load_job():
+    """The first job picked on the app's page: a key of JOBS, or None (not picked yet)."""
+    try:
+        job = JOB_FILE.read_text().strip().lower()
+    except OSError:
+        return None
+    return job if job in JOBS else None
+
+
+def save_job(job):
+    JOB_FILE.parent.mkdir(exist_ok=True)
+    JOB_FILE.write_text(job)
+
+
+def use_job(job):
+    """Stages 13 and 14 for this job: the taxi to its town, and the job itself (None: neither)."""
+    j = JOBS.get(job)
+    lith, first = STAGES[JOB_STAGE - 1], STAGES[JOB_STAGE]
+    lith["to"] = j["town"] if j else LITH_HARBOR
+    lith["name"] = "Lith Harbor: Phil/Teo/Olaf quests, a Lith Harbor scroll" + (
+        f", taxi to {j['city']}" if j else "")
+    first["maps"] = [j["town"], j["room"]] if j else []
+    first["name"] = j["does"] if j else "The first job: pick it above"
+
+
+def first_job(run, mid):
+    """In the town of the job picked: the quests there (the user's list for Perion), the job from its
+    instructor, in a room at the very top of the town, then the Regular Cab to Henesys."""
     c, log = run.c, run.log
     run.fighter.log = log
-    me = 14
-    if mid == SANCTUARY or _map_now()[0] == SANCTUARY:
+    me = JOB_STAGE + 1
+    j = next(j for j in JOBS.values() if mid in (j["town"], j["room"]))
+    town, room = j["town"], j["room"]
+    place = wzmaps.index()[room]["name"]
+
+    def inside():
         if _is_beginner(c) is not False:
-            sanctuary_job(run)
-        if not leave_sanctuary(run):
-            log("[get21] couldn't get out of the Warriors' Sanctuary")
+            ask_for_job(run, j["who"], j["at"], j["click"])
+        if j["leave"](run):
+            return True
+        log(f"[get21] couldn't get out of {place}")
+        return False
+    if mid == room or _map_now()[0] == room:
+        if not inside():
             return False
     if "quests" not in _steps(me):
-        for who, word in (("Ayan", "stump horror"), ("Silas Irons", "silas")):
+        for who, word in j["quests"]:
             if has_quest(run, word):
                 log(f"[get21] {who}'s quest is already listed")
                 continue
-            r = run.talk_to(PERION, who, fight=True)
+            r = run.talk_to(town, who, fight=True)
             log(f"[get21] {who}: {r}")
             if r == "none":
                 return False
         _step_done(me, "quests")
     if _is_beginner(c) is not False:
-        if not enter_indoor(run, SANCTUARY_DOOR, SANCTUARY, "Warriors' Sanctuary door"):
-            log("[get21] couldn't get into the Warriors' Sanctuary")
+        if not enter_indoor(run, j["door"], room, f"{place} door"):
+            log(f"[get21] couldn't get into {place}")
             return False
-        ok = sanctuary_job(run)
-        if not leave_sanctuary(run):
-            log("[get21] couldn't get out of the Warriors' Sanctuary")
+        if not inside():
             return False
-        if not ok:
-            log("[get21] still a Beginner after Dances with Balrog - stopping here")
+        if _is_beginner(c) is not False:
+            log(f"[get21] still a Beginner after {j['who']} - stopping here (the first job takes level 10)")
             return False
-    return taxi(run, PERION, "Regular Cab", "henesys")
+    if taxi(run, town, "Regular Cab", "henesys"):
+        return True
+    log("[get21] no cab (not enough mesos?) - walking to Henesys")
+    return go(run, town, HENESYS)
 
 
 # ---- stage 15: Mushroom Garden (Henesys) to level 21, with potions and Power Strike --------
@@ -2782,7 +2957,9 @@ GARDEN_LEVEL = 21
 def mushroom_garden(run, mid):
     """Travel to Mushroom Garden and hunt there until level 21 with the app profile's
     settings (PROFILE_NAME): potions, skill key, and what to hit (Training > Monsters) - set up as
-    HP End < 50%, MP Page Down < 10%, skill C on Orange Mushrooms, plain attack on the rest."""
+    HP End < 50%, MP Page Down < 10%, skill C on Orange Mushrooms, plain attack on the rest. A
+    Magician: the skill and range of the profile's mage class, whichever class it's set to."""
+    run.cls = "mage" if "magic" in (_job(run.c) or "") else None
     apply_profile(run)
     if not go(run, mid, MUSHROOM_GARDEN):
         return False
@@ -2816,15 +2993,15 @@ STAGES += [
      "maps": [FIELD_WEST, "000000050"], "do": mai_final, "to": SOUTHPERRY},
     {"name": "Shanks's ship to Victoria Island", "maps": [SOUTHPERRY],
      "do": shanks_sail, "to": LITH_HARBOR},
-    {"name": "Lith Harbor: Phil/Teo/Olaf quests, a Lith Harbor scroll, Phil's taxi to Perion",
-     "maps": [LITH_HARBOR, LITH_STORE], "do": lith_harbor, "to": PERION},
-    {"name": "Perion: Ayan's + Silas Irons's quests, warrior job, Regular Cab to Henesys",
-     "maps": [PERION, SANCTUARY], "do": perion, "to": HENESYS},
+    # (13 and 14: names, maps and where they lead by the job picked - use_job)
+    {"name": "", "maps": [LITH_HARBOR, LITH_STORE], "do": lith_harbor, "to": LITH_HARBOR},
+    {"name": "", "maps": [], "do": first_job, "to": HENESYS},
     # (the garden first: a death walks back there; the Henesys maps on the way pick it too)
     {"name": "Mushroom Garden to level 21 (potions, skill and monsters from the profile)",
      "maps": [MUSHROOM_GARDEN, HENESYS, "010001010", "010001020"], "do": mushroom_garden,
      "to": None},
 ]
+use_job(load_job())
 
 
 def rest_here(r, hp):
@@ -2941,7 +3118,7 @@ def run_to_ledge(r, n, e, ledge, timeout=25):
         e.observe()
         p, cur = e.here()
         if cur is None:
-            if not n.get_off_climbable():
+            if not e.get_off():
                 e.settle(timeout=1.0)
         elif cur.id != ledge.id:
             e.target = ledge
@@ -2961,10 +3138,10 @@ def heal_in_town(r):
     """On a map with no monsters (a town, after reviving): stand still until HP is back up -
     walking out at the ~45% a revive gives, four red snails on A Split Road took it to 9%."""
     import types
-    from nav import Navigator
+    from nav import navigator
     r.c.vision.minimap = None              # (the last map's box: Southperry read as 239x68)
     try:
-        n = Navigator(types.SimpleNamespace(vision=r.c.vision))
+        n = navigator(types.SimpleNamespace(vision=r.c.vision))
         if n.wz and n.wz.get("spawns"):
             return
     except Exception:
@@ -3079,12 +3256,16 @@ def run(c=None, log=print, stop_event=None, jump=None, potion=None):
     log("[get21] watching for the lie detector / mini game pop-up")
     chat = ChatGuard(c, log)
     from controller import Stopped
+    from nav import NoMinimap
     try:
         ok = _run(c, log, stop_event)
     except Stopped:
         ok = False
         if not flagged:
             log("[get21] stopped")
+    except NoMinimap as ex:                      # (it waited for it: nav.navigator)
+        ok = False
+        log(f"[get21] {ex} - stopping")
     finally:
         travel._fighter = None                   # (the app's own trips make theirs again)
         chat.close()
@@ -3132,7 +3313,9 @@ def _run(c, log, stop_event):
             check_dead(r)
         except Died:
             continue
-        mid, name = where()
+        mid, name = _where_soon(r)
+        if r.stopped():
+            break
         if not mid:
             log("[get21] can't tell which map this is - stopping")
             return False
@@ -3144,11 +3327,28 @@ def _run(c, log, stop_event):
             if was.get("notes") and mid == was["to"] and was["notes"] <= _steps(last):
                 log(f"[get21] stage {last} is done: on {name}, where it leads")
                 save_progress(last, finished=True)
-        n, st = stage_for(mid, load_progress(), load_finished())
+        last, fin, on = load_progress(), load_finished(), None
+        use_job(load_job())                          # (picked while it runs: from the next stage on)
+        lith, first = STAGES[JOB_STAGE - 1], STAGES[JOB_STAGE]
+        if ((last == JOB_STAGE and fin >= last) or (last == JOB_STAGE + 1 and fin < last)) and mid not in first["maps"]:
+            # between Lith Harbor and the job, but not in the job's town
+            if _is_beginner(c) is False:             # it has one: on to the garden, from anywhere
+                here = next((k for k, j in JOBS.items() if mid in (j["town"], j["room"])), None)
+                if here:
+                    use_job(here)                    # (by cab)
+                else:
+                    last, fin, on = JOB_STAGE + 1, JOB_STAGE + 1, MUSHROOM_GARDEN
+            elif not first["maps"]:
+                log(f"[get21] stage {JOB_STAGE} is done. Pick Warrior or Mage on the Get to 21 page, then press Start again")
+                c.release_all()
+                return False
+            elif mid in lith["maps"]:
+                last = fin = JOB_STAGE               # (Phil's taxi)
+            else:
+                on = first["maps"][0]
+        n, st = stage_for(mid, last, fin)
         if st is None:
-            last = load_progress()
-            if last and 1 <= last <= len(STAGES) and STAGES[last - 1]["to"] == mid \
-                    and load_finished() >= last:
+            if not on and last and 1 <= last <= len(STAGES) and STAGES[last - 1]["to"] == mid and fin >= last:
                 # where the last stage took us: the stages written so far end here. (It took
                 # this for "walked off the route" and went straight back to Snail Hunting
                 # Ground III from A Split Road.)
@@ -3159,12 +3359,12 @@ def _run(c, log, stop_event):
             if last and 1 <= last <= len(STAGES):
                 # not on the way: revived in town after dying (or walked off) - go back to the
                 # map of the stage we'd got to
-                back = STAGES[last - 1]["maps"][0]
+                back = on or STAGES[last - 1]["maps"][0]
                 hops = travel.plan(mid, back)
                 if hops:
                     heal_in_town(r)
-                    log(f"[get21] on {name} ({mid}) - last stage reached was {last}: "
-                        f"going back to {idx[back]['name']} ({len(hops)} maps)")
+                    log(f"[get21] on {name} ({mid}) - " + ("on to " if on else
+                        f"last stage reached was {last}: going back to ") + f"{idx[back]['name']} ({len(hops)} maps)")
                     try:
                         ok = travel.travel(back, c=c, log=log, stop_event=stop_event, fight=True,
                                            max_hops=len(hops) + 1)
@@ -3187,9 +3387,9 @@ def _run(c, log, stop_event):
                         tries_back = getattr(r, "tries_back", 0) + 1
                         r.tries_back = tries_back
                         if tries_back >= 3:
-                            log(f"[get21] couldn't get back to {idx[back]['name']} in 3 tries - stopping")
+                            log(f"[get21] couldn't get to {idx[back]['name']} in 3 tries - stopping")
                             return False
-                        log(f"[get21] didn't get back to {idx[back]['name']} - trying again")
+                        log(f"[get21] didn't get to {idx[back]['name']} - trying again")
                     continue
             log(f"[get21] on {name} ({mid}) - no stage for this map yet, stopping here")
             return True
@@ -3241,6 +3441,11 @@ if __name__ == "__main__":
     args = sys.argv[1:]
     jump = next((a.split("=", 1)[1] for a in args if a.startswith("--jump=")), None)
     potion = next((a.split("=", 1)[1] for a in args if a.startswith("--potion=")), None)
+    job = next((a.split("=", 1)[1].lower() for a in args if a.startswith("--job=")), None)
+    if job:
+        if job not in JOBS:
+            sys.exit(f"--job= takes {' or '.join(JOBS)}")
+        save_job(job)
     if "--where" in args:
         mid, name = where()
         n, st = stage_for(mid) if mid else (None, None)

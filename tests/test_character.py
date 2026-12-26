@@ -92,12 +92,18 @@ class Plan(unittest.TestCase):
 class Spending(GameTest):
     """abilities.spend against a stat window of our own."""
 
-    def start(self, have, points, plan, broken=None, unreadable=False):
-        w = types.SimpleNamespace(have=dict(have), points=points, open=False, clicks=[], keys=[])
+    def start(self, have, points, plan, broken=None, unreadable=False, hidden=()):
+        """hidden: which looks at the window (0, 1, 2...) can't read DEX."""
+        w = types.SimpleNamespace(have=dict(have), points=points, open=False, clicks=[], keys=[], looks=0)
         self.patch(abilities.time, "sleep", lambda s: None)
         self.patch(abilities, "_find", lambda f, name: (500, 300) if w.open else None)
-        self.patch(abilities, "read_window", lambda f, label: (
-            ({k: None for k in w.have}, None) if unreadable else (dict(w.have), w.points)))
+
+        def read_window(f, label):
+            w.looks += 1
+            if unreadable:
+                return {k: None for k in w.have}, None
+            return {**w.have, **({"DEX": None} if w.looks - 1 in hidden else {})}, w.points
+        self.patch(abilities, "read_window", read_window)
         self.patch(character, "remember", lambda who, **facts: w.keys.append(("saved", who, facts)))
 
         def click(x, y, jitter=0):
@@ -138,6 +144,18 @@ class Spending(GameTest):
         w = self.start(self.HAVE, 5, plan(DEX=("to", 40)), broken="LUK")
         self.assertLessEqual(len(w.clicks), 3)
         self.assertFalse(w.open)
+
+    def test_a_number_it_cannot_read_is_no_reason_to_click_again(self):
+        """(The click had counted: DEX went to 31 of 30, and points can't be taken back.)"""
+        for hidden in ((1,), (1, 2), (1, 2, 3), (0, 2), (1, 5)):
+            with self.subTest(hidden=hidden):
+                w = self.start({**self.HAVE, "DEX": 29}, 5, plan(None, DEX=("to", 30)), hidden=hidden)
+                self.assertEqual((w.have["DEX"], w.added, w.clicks), (30, {"DEX": 1}, ["DEX"]))
+
+    def test_a_number_that_stays_unreadable_stops_it(self):
+        w = self.start(self.HAVE, 5, plan(DEX=("to", 40)), hidden=range(1, 99))
+        self.assertEqual((w.clicks, w.open), (["DEX"], False))
+        self.assertTrue(self.said("can't read DEX"))
 
     def test_unreadable_with_goals_spends_nothing(self):
         w = self.start(self.HAVE, 5, plan(DEX=("to", 40)), unreadable=True)

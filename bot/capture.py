@@ -10,16 +10,23 @@ user32 = ctypes.WinDLL("user32", use_last_error=True)
 user32.SetProcessDPIAware()
 
 
+class GameGone(RuntimeError):
+    """There is no MapleStory window (not started, closed or crashed)."""
+    def __init__(self):
+        super().__init__("MapleStory window not found")
+
+
 def find_window(title="MapleStory"):
     hwnd = user32.FindWindowW(None, title)
     if not hwnd:
-        raise RuntimeError("MapleStory window not found")
+        raise GameGone
     return hwnd
 
 
 def window_rect(hwnd):
     r = wintypes.RECT()
-    user32.GetWindowRect(hwnd, ctypes.byref(r))
+    if not user32.GetWindowRect(hwnd, ctypes.byref(r)):      # (closed since we found it)
+        raise GameGone
     return r.left, r.top, r.right, r.bottom
 
 
@@ -55,9 +62,10 @@ _local = threading.local()          # mss handles can't be shared between thread
 GRAB_RETRY_FOR = 8.0                # s: keep retrying a failed screen grab this long
 
 
-def grab_region(left, top, width, height):
+def grab_region(left, top, width, height, retry=GRAB_RETRY_FOR):
     """Screen region as an RGB numpy array. Uses mss (~7 ms for the whole window,
-    ~3 ms for the minimap); PIL's ImageGrab took ~40 ms for either."""
+    ~3 ms for the minimap); PIL's ImageGrab took ~40 ms for either. If Windows refuses, tries
+    again for `retry` s: 0 in the app window's own thread, which freezes meanwhile."""
     import time
     import mss
     deadline = None
@@ -78,18 +86,20 @@ def grab_region(left, top, width, height):
                 pass
             _local.sct = None
             now = time.time()
+            if not retry:
+                raise
             if deadline is None:
-                deadline = now + GRAB_RETRY_FOR
+                deadline = now + retry
                 print("[capture] screen grab failed (BitBlt) - retrying")
             elif now > deadline:
                 raise
             time.sleep(0.2)
 
 
-def grab(hwnd):
-    """Return the game window as an RGB numpy array (H, W, 3)."""
+def grab(hwnd, retry=GRAB_RETRY_FOR):
+    """Return the game window as an RGB numpy array (H, W, 3). GameGone if it was closed."""
     l, t, r, b = window_rect(hwnd)
-    return grab_region(l, t, r - l, b - t)
+    return grab_region(l, t, r - l, b - t, retry)
 
 
 def _white_runs(row, min_len, max_gap=0):
@@ -229,7 +239,14 @@ def mp_fraction(frame):
         return None
     row = frame[y, x0:x1].astype(int)
     blue = (row[:, 2] > 170) & (row[:, 0] < 90)
-    grey = (abs(row[:, 0] - row[:, 1]) < 12) & (abs(row[:, 1] - row[:, 2]) < 12) & (row[:, 0] > 150)
+    even = (abs(row[:, 0] - row[:, 1]) < 12) & (abs(row[:, 1] - row[:, 2]) < 12)
+    grey = even & (row[:, 0] > 150)
+    # Every change of MP blinks the bar between nearly black and nearly white for 0.7 s. Its blue part
+    # is still the bluish one. (12-26: read as "0" and "no bar", and a mage with MP left used its weapon)
+    tint = row[:, 2] - row[:, 0] > 40
+    at = np.nonzero(tint)[0]
+    if len(at) and at[0] <= 2 and at[-1] - at[0] < len(at) + 2 and (tint | even).mean() >= 0.9:
+        return float(tint.mean())
     if (blue | grey).mean() < 0.9:
         return None
     return float(blue.mean())

@@ -1,16 +1,18 @@
 """Get to 21: a new character from the first map to level 21, one stage at a time (bot/get21.py)."""
 import threading
 import time
+import tkinter as tk
 
-import customtkinter as ctk
-
-from ui import config
+from ui import config, widgets
 from ui import theme as t
+
+
+JOBS = {"warrior": "Warrior", "mage": "Mage"}        # get21.JOBS, as shown
 
 
 class Get21Page:
     def build_get21(self, f):
-        """Its keys, potions, skill, stat goals and what to hit come from the profile named
+        """Its keys, potions, skill and what to hit come from the profile named
         get21.PROFILE_NAME (else the active one); they're re-read mid-run."""
         try:
             import get21
@@ -24,7 +26,14 @@ class Get21Page:
         c.pack(fill="x")
         t.wrapped(c.body, "Takes a new character through quests, training and travel, from the first map to level 21.",
                   13).pack(fill="x")
-        self.g21_bar = ctk.CTkProgressBar(c.body, height=8, corner_radius=4, fg_color=t.BORDER, progress_color=t.SPARK)
+        row = t.clear_frame(c.body)
+        row.pack(fill="x", pady=(10, 0))
+        self.v_g21_job = tk.StringVar(value=JOBS.get(self.g21.load_job(), "Pick one"))
+        t.Rows(row).add("First job", lambda p: t.picker(p, self.v_g21_job, list(JOBS.values()), self.pick_g21_job),
+                        "At level 10, after Lith Harbor. Warrior: taxi to Perion, Dances with Balrog. Mage: taxi to "
+                        "Ellinia, up to Grendel the Really Old. The game doesn't let you change it later. With none "
+                        "picked it stops in Lith Harbor.")
+        self.g21_bar = widgets.Progress(c.body, fg_color=t.BORDER, progress_color=t.SPARK)
         self.g21_bar.pack(fill="x", pady=(12, 4))
         row = t.clear_frame(c.body)
         row.pack(fill="x")
@@ -50,7 +59,8 @@ class Get21Page:
         g = self.g21
         if g is None:
             return
-        import abilities
+        job = g.load_job()
+        g.use_job(job)
         at, n = g.load_progress(), len(g.STAGES)
         self.g21_list.delete(0, "end")
         for i, st in enumerate(g.STAGES, 1):
@@ -67,26 +77,35 @@ class Get21Page:
         name = s.get("_name")
         pots = ", ".join(f"{w} potion below {float(s.get(a, 0)):.0%}" for w, k, a in (
             ("HP", "potion_key", "hp_potion_at"), ("MP", "mp_potion_key", "mp_potion_at")) if s.get(k)) or "no potions"
-        cls = s.get("profile") or "swordsman"
+        cls = "mage" if job == "mage" else s.get("profile") or "swordsman"
         skill = ((s.get("profiles") or {}).get(cls) or {}).get("skill")
+        what = f"the skill on {skill.upper()}" if skill else "no skill"
+        if cls == "mage":
+            what += f" from {float(g.weapon_reach.range_of(s, cls)):g} px (its class mage)" if skill else " yet (its class mage)"
         t.put(self.lbl_g21_prof, text=(
-            f"Profile {name}: stat points {abilities.describe(abilities.plan_of(s))}. From Mushroom Garden on (the "
-            f"last stage) also {pots}, {'the skill on ' + skill.upper() if skill else 'no skill'}, and its Monsters "
-            "list; before that it rests instead."
+            f"It adds no stat points: those are yours. From Mushroom Garden on (the last stage) it uses profile {name}: "
+            f"{pots}, {what}, and its Monsters list; before that it rests instead."
             + ("" if name == config.ACTIVE_PROFILE else f" To change them, switch to the profile {name}.")))
+
+    def pick_g21_job(self, shown):
+        try:
+            self.g21.save_job(next(k for k, v in JOBS.items() if v == shown))
+        except OSError as e:
+            self.say(f"Not saved: {e}", error=True, stay=True)
+        self.refresh_get21()
 
     def toggle_get21(self):
         if self.driving() == "get21":
-            self.g21_stop.set()
+            self.get21_stop.set()
             print("[get21] stopping - releasing keys")
             return
         if not self.free_to_drive():
             return
-        self.g21_stop = threading.Event()
+        self.get21_stop = threading.Event()
         path = self.pipe.new_file()
         print(f"[get21] starting - log file {path.name}")
-        self.g21_thread = threading.Thread(target=self.run_get21, daemon=True)
-        self.g21_thread.start()
+        self.get21_thread = threading.Thread(target=self.run_get21, daemon=True)
+        self.get21_thread.start()
 
     def run_get21(self):
         try:
@@ -96,7 +115,7 @@ class Get21Page:
                 time.sleep(0.5)
             except Exception:
                 pass
-            ok = self.g21.run(log=print, stop_event=self.g21_stop)
+            ok = self.g21.run(log=print, stop_event=self.get21_stop)
             print(f"[get21] {'finished every stage written so far' if ok else 'stopped'}")
         except BaseException as e:
             self.stopped_by("get21", e)

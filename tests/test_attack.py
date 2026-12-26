@@ -46,6 +46,23 @@ class AttackKey(GameTest):
         walk = types.SimpleNamespace(walking=False, facing=None, stop_walk=lambda: None, walk_in=lambda dx: None)
         self.assertTrue(get21.punch_sentinel(g.run, walk, finder, at, tries=1))
 
+    def test_stop_while_looking_if_the_sentinel_is_gone(self):
+        g = self.game(only=["nothing"])
+        self.patch(get21, "time", sim.CLOCK)
+        at, looks = (sim.PX + 40, sim.FEET - 12), []
+        g.run.player = lambda f=None: (sim.PX, sim.FEET - 12)
+        walk = types.SimpleNamespace(walking=False, facing=None, stop_walk=lambda: None, walk_in=lambda dx: None)
+        swings0 = g.w.t_swing
+
+        def find(f, near=None):
+            if g.w.t_swing - swings0 > 1.5 * sim.SWING:
+                looks.append(1)
+                return []
+            return [at]
+        g.run.stopped = lambda: bool(looks)                     # (Stop, right after the first look at the empty spot)
+        self.assertFalse(get21.punch_sentinel(g.run, walk, types.SimpleNamespace(find=find), at, tries=1))
+        self.assertTrue(looks)
+
 
 if __name__ == "__main__":
     unittest.main()

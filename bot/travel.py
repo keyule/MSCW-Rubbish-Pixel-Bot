@@ -215,6 +215,39 @@ def current_map():
 
 
 # ---- doing it -------------------------------------------------------------------------------
+MAX_STRAYS = 15     # times a trip may look afresh where it is without having taken a portal of its route
+
+
+def _box(c):
+    """(w, h) of the minimap, or None while it can't be seen."""
+    mm = c.vision.minimap
+    return None if mm is None else (mm[2] - mm[0], mm[3] - mm[1])
+
+
+def _reads_as(c):
+    """The map id the minimap's title and size say we're on right now, or None if they don't say."""
+    from capture import read_map_title
+    f = c.vision.frame()
+    mm = c.vision.minimap
+    title = read_map_title(f, mm)
+    if title is None:
+        return None
+    x0, y0, x1, y1 = mm
+    return wzmaps.find(title[1], title[0], (x1 - x0, y1 - y0), minimap_rgb=f[y0:y1, x0:x1])
+
+
+def _misread(c, here):
+    """The map we're really on if three looks in a row say it's another one than `here`, else None."""
+    was = _reads_as(c)
+    if was in (None, here):
+        return None
+    for _ in range(2):
+        time.sleep(0.3)
+        if _reads_as(c) != was:
+            return None
+    return was
+
+
 def _wait_new_map(c, old_size, timeout=12.0):
     """After pressing Up on a portal: True once the minimap went away (loading) or changed, and
     is back and steady."""
@@ -269,13 +302,31 @@ def _save_portal_offset(key, off):
         pass
 
 
-def enter_portal(c, n, x, log=print, touch=False):
-    """Stand on the portal at minimap x and press Up (a touch portal takes you as soon as you
-    walk into it; Up is pressed there too in case it doesn't). True if the map changed.
+def walk_out(c, n, x, floor):
+    """Walk over the portal at minimap x and back with Up held (Controller.walk_over). True once
+    we've left this map: the minimap went away or is another one, or our dot is somewhere else.
+    floor: (x0, x1) of the floor it's on."""
+    mm, p = c.vision.minimap, n.pos()
+    if mm is None or p is None:
+        return False
+    size, moved = (mm[2] - mm[0], mm[3] - mm[1]), c.jumped(p, 5.0)
+
+    def gone(at):
+        now = c.vision.minimap
+        return now is None or (now[2] - now[0], now[3] - now[1]) != size or moved(at)
+    lo, hi = n.up_room(x, p[1], *floor)
+    return c.walk_over(x, gone, lo, hi)
+
+
+def enter_portal(c, n, x, log=print, touch=False, floor=None, size=None):
+    """Stand on the portal at minimap x and press Up once (a touch portal takes you as soon as you
+    walk into it; Up is pressed there too in case it doesn't). True if the map changed. Only if
+    that press didn't take: walk across it with Up held (floor: the floor's (x0, x1); None: don't),
+    and then press by press beside it.
     Where the minimap is small (16 screen px a minimap px) the portal can sit ~3 px from where
-    the game data puts it: it sweeps out to 3.5 px either side, and remembers what worked."""
-    mm = c.vision.minimap
-    size = (mm[2] - mm[0], mm[3] - mm[1])
+    the game data puts it: it sweeps out to 3.5 px either side, and remembers what worked.
+    size: this map's minimap (w, h), if known (it may be hidden just now)."""
+    size = size or _box(c)
     key = f"{n.wz['id']:09d}@{x:.1f}" if getattr(n, "wz", None) else None
     offs = [0, 0.5, -0.5, 1.0, -1.0, 1.75, -1.75, 2.5, -2.5, 3.25, -3.25]
     learned = _portal_offsets().get(key) if key else None
@@ -298,9 +349,29 @@ def enter_portal(c, n, x, log=print, touch=False):
         here_now = n.pos()
         if getattr(c, "slide_s", None) is not None:
             log(f"  (learned: slides {c.slide_s:.3f} s after letting go, a tap moves {c.tap_px or 0:.2f} px)")
-        log(f"  Up at x={x + off:.1f} (standing at {here_now[0] if here_now else '?':.1f}) didn't take the portal - nudging"
-            if here_now else f"  Up at x={x + off:.1f} didn't take the portal - nudging")
+        hold = floor is not None and off == offs[0]
+        then = "walking across it with Up held" if hold else "nudging"
+        log(f"  Up at x={x + off:.1f} (standing at {here_now[0] if here_now else '?':.1f}) didn't take the portal - {then}"
+            if here_now else f"  Up at x={x + off:.1f} didn't take the portal - {then}")
+        if hold and walk_out(c, n, x, floor):
+            if _wait_new_map(c, size, timeout=12.0 if c.vision.minimap is None else 4.0):
+                return True
+            p = n.pos()
+            if p is not None and abs(p[0] - x) > 6:
+                return True                      # another map with a minimap of the same size
     return False
+
+
+def _left_map(c, size):
+    """The minimap is gone or another one than `size`, on two looks (one may be a misread)."""
+    for again in (False, True):
+        if again:
+            time.sleep(0.25)
+            c.vision.player()
+        mm = c.vision.minimap
+        if mm is not None and (mm[2] - mm[0], mm[3] - mm[1]) == size:
+            return False
+    return True
 
 
 class Fighter:
@@ -365,6 +436,7 @@ class Fighter:
 
 FOCUS_WAIT = 120     # s to wait for MapleStory to be the active window again
 STUCK_AFTER = 15     # s without moving before the travel watchdog steps in
+LOOK_AGAIN = 20      # s on the way to one portal before the map's name is read again (and every so often after)
 REFOCUS_AFTER = 8    # s: then bring it to the front ourselves (0 = never; set by unattended runs)
 
 
@@ -425,7 +497,7 @@ def travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, f
 def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, fighter=None):
     from controller import Controller
     from explore import Explorer
-    from nav import Navigator
+    from nav import NoMinimap, navigator
     import mapgraph
     dst = resolve(dest)
     if dst is None:
@@ -433,7 +505,13 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         return False
     c = c or Controller(stop_event=stop_event)
     idx = wzmaps.index()
-    for hop in range(max_hops):
+    # only a portal of the route that took us to another map is a hop. A minimap hidden for a
+    # moment looks like a map change, and cost the one spare hop Get to 21 gives: the trip ended
+    # at the next portal with "too many hops". Those, and portals that led us astray, are strays
+    hops = strays = 0
+    last = want = None                           # the map of the last look, and where its portal leads
+    took = told = False                          # through a portal of the route / the route is in the log
+    while True:
         if stop_event is not None and stop_event.is_set():
             return False
         # find the minimap afresh on each map: the box from the last one is kept while a dot
@@ -441,7 +519,11 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         # had one there, so it read as an unknown 239x68 map and the trip back never started
         if hasattr(c, "vision"):
             c.vision.minimap = None
-        n = Navigator(c)
+        try:
+            n = navigator(c)
+        except NoMinimap as ex:
+            log(f"[travel] {ex} - stopping")
+            return False
         # the title and minimap may still be fading in (after a portal, or reviving in town:
         # Southperry's minimap read as 239x68 for a moment and the trip back gave up at once).
         # Look again a few times over ~5 s
@@ -449,7 +531,10 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
             if n.wz:
                 break
             time.sleep(wait)
-            n = Navigator(c)
+            try:
+                n = navigator(c)
+            except NoMinimap:
+                break
         if not n.wz:
             log("[travel] can't tell which map this is from the game data - stopping")
             return False
@@ -460,11 +545,26 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         if here == dst:
             log(f"[travel] arrived: {idx[dst]['name']}")
             return True
+        size0 = _box(c)
+        strayed = last is not None and (here == last or not (took or here == want))
+        if strayed:
+            strays += 1
+            if here == last:
+                log(f"  still on {idx[here]['name']}")
+        elif last is not None:
+            hops += 1
         steps = plan(here, dst)
         if not steps:
             log(f"[travel] no portal route from {idx[here]['name']} to {idx[dst]['name']}")
             return False
-        if hop == 0:
+        if strayed and here != last:             # (led astray: the way from here may be longer)
+            max_hops = max(max_hops, hops + len(steps) + 1)
+        if hops >= max_hops or strays > MAX_STRAYS:
+            log("[travel] too many hops - stopping")
+            return False
+        last, want, took = here, steps[0][2], False
+        if not told:
+            told = True
             log(f"[travel] route ({len(steps)} portals):\n  " + "\n  ".join(describe(steps)))
         _, portal, nxt = steps[0]
         wzmaps.EXPECT = nxt                      # where this portal leads: decides a misread name
@@ -494,16 +594,14 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
             return False
         log(f"[travel] {idx[here]['name']}: to portal {portal['name']} at x={px:.1f} "
             f"(floor {target.id}) -> {idx[nxt]['name']}")
-        mm = c.vision.minimap
-        size0 = (mm[2] - mm[0], mm[3] - mm[1])
+        size0 = size0 or _box(c)
 
         def walk_tick(pos, direction, size0=size0):
             """Looked at while walking with the key held: stop for Stop, a map change (a
             touch portal on the way), or a monster ahead."""
             if stop_event is not None and stop_event.is_set():
                 return True
-            mm_now = c.vision.minimap
-            if mm_now is None or (mm_now[2] - mm_now[0], mm_now[3] - mm_now[1]) != size0:
+            if _box(c) != size0:
                 return True
             return fighter is not None and fighter.ahead(c, direction)
 
@@ -511,6 +609,7 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         n.off_rope_top()                               # (stopped mid-climb the last time)
         end = time.time() + 600
         moved_at, last_pos, barks = time.time(), None, []
+        look_at = time.time() + LOOK_AGAIN
         while time.time() < end:
             if stop_event is not None and stop_event.is_set():
                 return False
@@ -538,13 +637,26 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
                 e.moves_to_target = 0
                 e.rebuild()
                 moved_at = time.time()
-            if via is not None:
-                c.vision.player()
-                mm = c.vision.minimap
-                if mm is None or (mm[2] - mm[0], mm[3] - mm[1]) != size0:
-                    went = _wait_new_map(c, size0, timeout=6.0)   # touched the portal
-                    if went:
-                        break
+            # on another map: touched the portal, or a portal inside this map set us down on one that
+            # leads out (The Tree That Grew I). It walked on by the old map there, 2 min on the spot.
+            if _left_map(c, size0):
+                went = _wait_new_map(c, size0, timeout=6.0)
+                if went:
+                    log("  the map changed on the way - looking where we are")
+                    if _box(c) == size0:             # (or it was only hidden: a name that could be
+                        wzmaps.EXPECT = here         # either map's is this one's then)
+                    break
+            # the name can be misread on arrival ("... Grew I" for II): nothing fits then, and it would
+            # walk by the wrong map until the time is up
+            if time.time() >= look_at:
+                look_at = time.time() + LOOK_AGAIN
+                other = _misread(c, here)
+                if other:
+                    c.release_all()
+                    log(f"  this is {idx[other]['name']}, not {idx[here]['name']} (misread before) - starting over from here")
+                    wzmaps.EXPECT = other
+                    went = True
+                    break
             e.walk_tick = walk_tick
             e.observe()
             p, cur = e.here()
@@ -561,7 +673,7 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
                 c.move_to(px, tol=1.0, timeout=8 + abs(px - p[0]) * 0.3, on_tick=walk_tick)
                 continue
             if cur is None:
-                if not e.n.get_off_climbable():
+                if not e.get_off():
                     e.settle(timeout=1.0)
                 continue
             e.target = target
@@ -576,14 +688,13 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
             return False
         if went:
             continue                                  # through the portal on the way up
+        took = True
         if via is not None:
-            mm = c.vision.minimap
-            size = (mm[2] - mm[0], mm[3] - mm[1])
             ok = False
             for attempt in range(3):
                 log(f"  climbing the rope at x={px:.1f} into portal {portal['name']}")
                 n.climb_at(px, bounds=(target.x0, target.x1))
-                if _wait_new_map(c, size, timeout=4.0):
+                if _wait_new_map(c, size0, timeout=4.0):
                     ok = True
                     break
                 n._climb_until_stop(key="down")        # back down, line up again
@@ -592,11 +703,10 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
                 continue
             log(f"[travel] climbing into portal {portal['name']} didn't work - stopping")
             return False
-        if not enter_portal(c, n, px, log, touch=portal["type"] in TOUCH_PORTALS):
+        if not enter_portal(c, n, px, log, touch=portal["type"] in TOUCH_PORTALS, floor=(target.x0, target.x1),
+                            size=size0):
             log(f"[travel] portal {portal['name']} didn't work - stopping")
             return False
-    log("[travel] too many hops - stopping")
-    return False
 
 
 if __name__ == "__main__":

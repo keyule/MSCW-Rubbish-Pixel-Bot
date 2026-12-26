@@ -154,9 +154,10 @@ On **Training > Floors**, for training on one map:
 - **Clear each floor** - fights every monster it meets, also on floors it passes through, and
   walks each floor before moving on. Takes fewer hits.
 - **Stay on chosen floors** - click floors on the map there (in the order to walk
-  them). It walks a floor until both ends have been in view, then goes to the next. Nothing
-  picked = the floor it starts on. Knocked off, it fights its way back. Choose another map in the
-  list to set it up before you go there.
+  them). It goes to the next floor 1 second after the last kill on one, or after 45 seconds on
+  it, and on the way fights only what's in the way. Nothing picked = the floor it starts on.
+  Knocked off, it fights its way back. Choose another map in the list to set it up before you go
+  there.
 - **Off** - no laps; it goes wherever it sees monsters.
 
 ### Get to 21
@@ -171,11 +172,20 @@ remembered per character.
 - It fights only where it trains. Between maps and quest NPCs it walks past monsters, and rests on
   a quiet ledge when HP is low.
 - Up to Mushroom Garden (the last stage) it rests instead of drinking potions. There it uses the
-  potions, skill and monster choices of the profile named on its page. Stat points follow that
-  profile's goals all the way (nothing set: all into STR).
+  potions, skill and monster choices of the profile named on its page.
+- Pick the **First job** at the top of its page. Warrior: from Lith Harbor the taxi to Perion, two quests
+  there and Dances with Balrog. Mage: the taxi to Ellinia and up to Grendel the Really Old in the Magic
+  Library, at the very top. Then the cab to Henesys (on foot if that doesn't work) and on to Mushroom Garden.
+  The game doesn't let you change a job later. With none picked it stops in Lith Harbor.
+- If you changed job yourself, press Start in any town: it goes on to Mushroom Garden.
+- A mage uses the attack skill and range of the class *mage* in that profile (Character page), on everything
+  but the monsters set to Skip. It never uses its normal attack: when MP runs out it leaves the monsters
+  alone, goes straight to a safe ledge and rests. MP potions are worth it: a rest takes 5 to 6 minutes.
+- It adds no stat points. Put them in yourself, or stop it and press *Add points now* on the Character page.
 - If the character dies it revives, heals up in town and walks back.
-- Stages 1-11 have been played in the game with the current hunting loop. Stages 12-15 were last
-  played with the one before it, so keep an eye on those.
+- Stages 1-13 and the mage's stage 14 have been played in the game with the current hunting loop. The
+  warrior's stage 14 was last played with the one before it. Stage 15 has been started with a mage (level
+  10 to 13), not yet played to 21. Keep an eye on those.
 - **Known problem:** it believes a single misread of the quest helper. On The Field West of Amherst
   it can leave without the Orange Mushroom Cap; if that happens, look at the quest helper and get
   the cap yourself.
@@ -259,7 +269,7 @@ or `python training/train.py`.
 | file | what it does |
 |---|---|
 | `../app.py` | the Mesos Watch window: header, sidebar, profiles, hotkeys, starts the training. `python app.py --minutes=N` runs without a window. |
-| `../ui/` | its pages: `home.py`, `training.py`, `person.py` (Character), `get21page.py`, `settings.py`, `advanced.py`; `theme.py` (colours and building blocks, on [CustomTkinter](https://github.com/TomSchimansky/CustomTkinter)); `config.py` (settings.json, profiles, and handing them to the bot). |
+| `../ui/` | its pages: `home.py`, `training.py`, `person.py` (Character), `get21page.py`, `settings.py`, `advanced.py`; `theme.py` (colours and building blocks) on `widgets.py` (buttons, switches, sliders..., drawn with Tkinter, which comes with Python); `config.py` (settings.json, profiles, and handing them to the bot). |
 | `session.py` | one training session: the maps of the plan in turn, how long on each, the trips between them. |
 | `brain.py` | the hunting loop: look, decide (fight / loot / move on), act. |
 | `hunt.py` | what the loop stands on (`Hunter`): telling real monsters from misreadings, kill counting, buffs, resting, channel changes, unsticking. |
@@ -281,7 +291,8 @@ or `python training/train.py`.
 | `wzmaps.py`, `wzread.py` | reads map layouts, ropes, portals and spawns from the game's WZ files into `layouts/wz/`. |
 | `wz_sprites.py`, `wz_items.py`, `weapon_reach.py` | the same for monster pictures, item pictures and how far each weapon hits. |
 | `floorpick.py` | data for the floor picker (Training > Floors). |
-| `travel.py` | walking between maps through portals. |
+| `travel.py` | walking between maps through portals: Up once on the spot, and only if that misses across it with Up held. |
+| `files.py` | saves the bot's JSON files so that none is left cut off, and keeps log lines whole when several threads print. |
 | `watch.py`, `alert.py` | safety checks, sound and Discord alerts. |
 | `maphints.py` | what the Learned map page reads and writes: the bot's current map, learned floors and your corrections. |
 | `learn_ui.py` | the Fix detections page. |

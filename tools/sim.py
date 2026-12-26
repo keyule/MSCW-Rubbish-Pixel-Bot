@@ -119,7 +119,7 @@ HIT_EVERY = 1.2                            # s between touches of one monster
 KNOCK = 1.4                                # minimap px a touch pushes the character back
 LOOK_COST, FRAME_COST = 0.035, 0.008
 LAND, SWING = 0.25, 0.6
-MOVE_S = {"drop": 1.3, "walk_off": 1.0, "jump_up": 1.0, "climb": 3.0, "descend": 3.0, "portal": 1.5}
+MOVE_S = {"drop": 1.3, "walk_off": 1.0, "jump_up": 1.0, "climb": 3.0, "descend": 3.0, "portal": 1.5, "ropechain": 5.0}
 
 
 class World:
@@ -448,8 +448,7 @@ def build(a):
     L = json.loads((ROOT / "layouts" / f"{map_key}.json").read_text(encoding="utf-8"))
     wz = wzmaps.load(a.wz)
     tf = wzmaps.Transform(wz, L["minimap_size"])
-    scale = L.get("scale") or tf.k                     # (not measured yet: the game data's, as the bot does)
-    scale = L.get("scale") or tf.k                     # (not measured yet: the game data's, as the bot does)
+    scale = L["scale"] = tf.k                          # (the game data's, as the bot does)
     plats = []
     for fid, x0, x1, prof in wzmaps.platforms(wz, tf):
         if x1 - x0 < 1.5:
@@ -458,6 +457,7 @@ def build(a):
         flat = max(b for _, b in prof) - min(b for _, b in prof) < 0.3
         plats.append(mapgraph.Platform(fid, x0, x1, y, profile=() if flat else tuple(prof)))
     W = worldmap.WorldMap(map_key, plats, log=lambda s: None, fixed=plats)
+    W.no_drop = wzmaps.no_drop(wz, tf)
     phys = moves.load()
     if not (phys or {}).get("variants"):
         phys = {"variants": game_physics.variants()}
@@ -494,7 +494,7 @@ def build(a):
         layout=types.SimpleNamespace(key=map_key, climbables=L["climbables"], scale=L.get("scale")),
         scale=L.get("scale"), pos=lambda: c.vision.player(), on_climbable=lambda pos=None: None,
         get_off_climbable=lambda: False, leave_rope=lambda side: None, calibrate_scale=none, hang_on=lambda *x, **k: False,
-        off_rope_top=lambda: False,
+        off_rope_top=lambda: False, rope_top_at=lambda p: None, hangs_under=lambda p, level: False,
         grab_check=None, wz=wz, wz_tf=tf, _climb_until_stop=none, _odd_since=None,
         map_changed=lambda: CLOCK.sleep(0.01))         # (never; what the run loop does between ticks)
     ex.c, ex.n = c, nav

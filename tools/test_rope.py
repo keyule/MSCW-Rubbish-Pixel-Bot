@@ -76,10 +76,10 @@ try:
         if found:
             (a, b), xs = found[0]
             land = ex.graph.chains.get((a, b, "land"))
-            ok = n.rope_chain(xs, bounds=(cur.x0, cur.x1), log=log)
+            ok = n.rope_chain(xs, bounds=(cur.x0, cur.x1), log=log, to=ex.graph.chains.get((a, b, "to")))
             log(f"rope_chain -> {ok}")
             if ok and land:
-                n.jump_off_rope_top("right" if land > 0 else "left")
+                n.jump_off_rope("right" if land > 0 else "left", land=ex.graph.by_id[b])
     else:
         ok = n.climb_at(rope_x, verbose=True, bounds=(cur.x0, cur.x1) if cur else None)
         log(f"climb_at -> {ok}")

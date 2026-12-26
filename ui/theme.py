@@ -1,15 +1,12 @@
 """How the window looks: colours, fonts, and the small controls every page is built from."""
 import ctypes
+import functools
 import tkinter as tk
 from tkinter import ttk
 
-import customtkinter as ctk
 from PIL import Image, ImageDraw, ImageFont
 
-# (CustomTkinter would switch this program to another screen-scaling mode. The bot runs in it and
-# reads the screen in the mode capture.py sets - so that stays, and the scale is set once here.)
-ctk.deactivate_automatic_dpi_awareness()
-ctk.set_appearance_mode("dark")
+from ui import widgets
 
 VOID, CARBON, BORDER = "#0f0f0f", "#1a1a1a", "#2a2a2a"
 FG, MIST, DIM = "#ffffff", "#8f8f8f", "#5c5c5c"
@@ -31,7 +28,7 @@ def set_scale():
         k = ctypes.windll.user32.GetDpiForSystem() / 96
     except Exception:
         k = 1.0
-    ctk.set_widget_scaling(k)
+    widgets.SCALE = k
     return k
 
 
@@ -75,6 +72,7 @@ ICONS = {"home": "\ue80f", "train": "\ue707", "person": "\ue77b", "flag": "\ue7c
          "more": "\ue712", "pin": "\ue819", "search": "\ue721"}
 
 
+@functools.cache
 def icon(name, size=16, color=FG):
     """A picture of the icon, or None without the font (the text beside it says it all)."""
     try:
@@ -83,7 +81,7 @@ def icon(name, size=16, color=FG):
         return None
     im = Image.new("RGBA", (size * 3, size * 3))
     ImageDraw.Draw(im).text((size * 1.5, size * 1.5), ICONS[name], font=f, fill=color, anchor="mm")
-    return ctk.CTkImage(im, size=(size, size))
+    return widgets.Picture(im, size)
 
 
 # ---- building blocks -------------------------------------------------------------------------------
@@ -97,7 +95,7 @@ def put(widget, **kw):
 
 
 def label(parent, text="", size=13, bold=False, color=FG, **k):
-    return ctk.CTkLabel(parent, text=text, font=font(size, bold), text_color=color, height=k.pop("height", size + 7), **k)
+    return widgets.Label(parent, text=text, font=font(size, bold), text_color=color, height=k.pop("height", size + 7), **k)
 
 
 def wrapped(parent, text="", size=12, color=MIST, **k):
@@ -106,7 +104,7 @@ def wrapped(parent, text="", size=12, color=MIST, **k):
     w = label(parent, text, size, color=color, anchor="w", justify="left", width=1, height=size + 7, **k)
 
     def fit(e):
-        room = int((e.width - 4) / ctk.ScalingTracker.get_widget_scaling(w))
+        room = int((e.width - 4) / widgets.SCALE)
         if abs(room - getattr(w, "_room", 0)) > 3:
             w._room = room
             w.configure(wraplength=max(120, room))
@@ -120,7 +118,7 @@ def caps(parent, text):
 
 
 def clear_frame(parent, **k):
-    return ctk.CTkFrame(parent, fg_color="transparent", corner_radius=0, **k)
+    return widgets.Frame(parent, **k)
 
 
 def button(parent, text, command, kind="plain", width=0, height=30, **k):
@@ -128,37 +126,33 @@ def button(parent, text, command, kind="plain", width=0, height=30, **k):
             "go": dict(fg_color=SPARK, hover_color=EMBER, text_color=FG),
             "stop": dict(fg_color=STOP, hover_color=STOP_HOVER, text_color=FG),
             "ghost": dict(fg_color="transparent", hover_color=HOVER, text_color=MIST)}[kind]
-    return ctk.CTkButton(parent, text=text, command=command, width=width or max(56, 8 * len(text) + 24), height=height,
-                         corner_radius=6, font=font(13, kind in ("go", "stop")), **{**look, **k})
+    return widgets.Button(parent, text=text, command=command, width=width or max(56, 8 * len(text) + 24), height=height,
+                          font=font(13, kind in ("go", "stop")), **{**look, **k})
 
 
 BUTTON_LOOKS = {"go": dict(fg_color=SPARK, hover_color=EMBER), "stop": dict(fg_color=STOP, hover_color=STOP_HOVER)}
 
 
 def segmented(parent, values, command, value=None):
-    s = ctk.CTkSegmentedButton(parent, values=values, command=command, font=font(13), height=30, corner_radius=6,
-                               fg_color=RAISED, unselected_color=RAISED, unselected_hover_color=HOVER,
-                               selected_color=DIM, selected_hover_color=DIM, text_color=FG)
+    s = widgets.Segmented(parent, values, command, font(13), 30, fg_color=RAISED, hover_color=HOVER, picked_color=DIM,
+                          text_color=FG)
     s.set(value or values[0])
     return s
 
 
 def picker(parent, var, values, command=None, width=140):
-    return ctk.CTkOptionMenu(parent, variable=var, values=values, command=command, width=width, height=30,
-                             corner_radius=6, fg_color=RAISED, button_color=RAISED, button_hover_color=HOVER,
-                             dropdown_fg_color=RAISED, dropdown_hover_color=HOVER, font=font(13), dropdown_font=font(13),
-                             text_color=FG)
+    return widgets.Picker(parent, variable=var, values=values, command=command, width=width, height=30, fg_color=RAISED,
+                          hover_color=HOVER, font=font(13), text_color=FG)
 
 
 def entry(parent, var, width=70, **k):
-    return ctk.CTkEntry(parent, textvariable=var, width=width, height=30, corner_radius=6, fg_color=VOID,
-                        border_color=BORDER, border_width=1, font=font(13), text_color=FG, **k)
+    return widgets.Entry(parent, textvariable=var, width=width, height=30, fg_color=VOID, border_color=BORDER,
+                         font=font(13), text_color=FG, **k)
 
 
 def switch(parent, text, var, command=None):
-    return ctk.CTkSwitch(parent, text=text, variable=var, command=command, font=font(13), text_color=FG,
-                         progress_color=SPARK, fg_color=DIM, button_color=FG, button_hover_color=FG,
-                         onvalue=True, offvalue=False)
+    return widgets.Switch(parent, text=text, variable=var, command=command, font=font(13), text_color=FG,
+                          progress_color=SPARK, fg_color=DIM, button_color=FG)
 
 
 class Tip:
@@ -196,7 +190,7 @@ def info(parent, text):
     return w
 
 
-class Card(ctk.CTkFrame):
+class Card(widgets.Frame):
     """A titled panel. Its contents go into .body; .side is the right end of the title line."""
 
     def __init__(self, parent, title=None, tip=None, pad=14):
@@ -245,11 +239,11 @@ class Rows:
                 x.grid() if on else x.grid_remove()
 
 
-class Stepper(ctk.CTkFrame):
+class Stepper(widgets.Frame):
     """[-] number [+]"""
 
     def __init__(self, parent, var, command=None, step=1, low=0, high=600, unit=None, width=44):
-        super().__init__(parent, fg_color="transparent")
+        super().__init__(parent)
         self.var, self.command, self.step, self.low, self.high = var, command, step, low, high
         side = dict(kind="plain", width=26, height=28)
         button(self, "−", lambda: self.move(-1), **side).pack(side="left")
@@ -279,11 +273,11 @@ def key_name(k):
     return KEY_NAMES.get(k) or (k.upper() if len(k) <= 2 or (k[0] == "f" and k[1:].isdigit()) else k.capitalize())
 
 
-class KeyButton(ctk.CTkFrame):
+class KeyButton(widgets.Frame):
     """Shows a key; click it and press another one. Esc: leave it. x: none (where that's allowed)."""
 
     def __init__(self, parent, var, to_key, optional=False, command=None, width=96):
-        super().__init__(parent, fg_color="transparent")
+        super().__init__(parent)
         self.var, self.to_key, self.command, self.waiting = var, to_key, command, False
         if optional:
             self.x = button(self, "✕", self.clear, "ghost", width=24, height=28)
@@ -364,8 +358,7 @@ class Bar(tk.Canvas):
 
 def scroll(parent, w):
     """Fill `parent` with the scrolling widget `w` and a dark scrollbar."""
-    bar = ctk.CTkScrollbar(parent, command=w.yview, width=13, fg_color="transparent", button_color=RAISED,
-                           button_hover_color=HOVER)
+    bar = widgets.Scrollbar(parent, command=w.yview, width=13, button_color=RAISED, hover_color=HOVER)
     w.configure(yscrollcommand=bar.set)
     bar.pack(side="right", fill="y")
     w.pack(side="left", fill="both", expand=True)

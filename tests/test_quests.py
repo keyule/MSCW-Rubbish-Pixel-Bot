@@ -1,4 +1,5 @@
 """Get to 21's quests: reading the Quest Helper, what to tick in it, the order of the talks."""
+import sys
 import tempfile
 import time
 import types
@@ -316,12 +317,30 @@ class Stage(Patched):
                          "->Southperry Biggs ->field | ->field | ->field")
 
 
+class Reviving(Patched):
+    def test_presses_revive_in_town(self):
+        clicked, t = [], [0.0]
+        box = {"died": (692, 407), "revive": (684, 453)}
+        mouse = types.SimpleNamespace(Mouse=lambda **k: types.SimpleNamespace(click=lambda *at: clicked.append(at)))
+        self.addCleanup(sys.modules.pop, "mouse", None)
+        sys.modules["mouse"] = mouse
+        self.patch(get21, "ui_find", lambda f, name, thr=0.8: None if clicked else box[name])
+        self.patch(get21, "time", types.SimpleNamespace(time=lambda: t[0], sleep=lambda s: t.__setitem__(0, t[0] + s)))
+        run = types.SimpleNamespace(log=lambda *a: None, shot=lambda what: None, c=types.SimpleNamespace(
+            vision=types.SimpleNamespace(frame=lambda: FRAME), release_all=lambda: None))
+        with self.assertRaises(get21.Died):
+            get21.check_dead(run)
+        self.assertEqual(clicked, [box["revive"]])
+        self.assertTrue(run.revived)
+        get21.check_dead(run)                                              # (alive again: nothing)
+
+
 class PickingAJob(Patched):
     """After Lith Harbor (stage 13): the job picked on the app's page (stage 14), from wherever it is."""
     LITH, ELLINIA, PERION, HENESYS, GARDEN = "010000000", "010002000", "010004000", "010001000", "010001021"
 
-    def start(self, mid, beginner, stage=13, finished=13, job=None):
-        """Press Start there: what it did, in order."""
+    def start(self, mid, beginner, stage=13, finished=13, job=None, dies=0):
+        """Press Start there: what it did, in order. dies: this often in the garden."""
         need_map("010002000")
         did, now = [], [mid]
         self.addCleanup(get21.use_job, get21.load_job())
@@ -342,15 +361,22 @@ class PickingAJob(Patched):
             did.append(f"walk to {to}")
             now[0] = to
             return True
-        run = types.SimpleNamespace(stopped=lambda: len(did) > 6, det=None, fighter=None)
+        run = types.SimpleNamespace(stopped=lambda: len(did) > 6, det=None, fighter=None, revived=False)
+
+        def garden(r, mid):
+            if did.count("died") < dies:
+                did.append("died")
+                now[0], r.revived = self.HENESYS, True
+                raise get21.Died()
+            return stage("garden", None)(r, mid)
         c = types.SimpleNamespace(keys={}, vision=types.SimpleNamespace(frame=lambda: FRAME), release_all=lambda: None)
         stages = [dict(s) for s in get21.STAGES]
         town = {"warrior": self.PERION, "mage": self.ELLINIA}.get(job)
         for n, name, to in ((13, "Lith Harbor", town), (14, "job", self.HENESYS), (15, "garden", None)):
-            stages[n - 1]["do"] = stage(name, to)
+            stages[n - 1]["do"] = garden if name == "garden" else stage(name, to)
         for name, value in (("STAGES", stages), ("Run", lambda *a: run), ("_install_explorer", lambda: None),
                             ("set_character", lambda n: None), ("current_character", lambda: "A"),
-                            ("check_dead", lambda r: None), ("heal_in_town", lambda r: None),
+                            ("check_dead", lambda r: None), ("heal_in_town", lambda r: did.append("heal") if dies else None),
                             ("_where_soon", lambda r: (now[0], "a town")), ("save_progress", save),
                             ("load_progress", lambda who=None: self.at["stage"]),
                             ("load_finished", lambda who=None: self.at["finished"]), ("_is_beginner", lambda c: beginner)):
@@ -391,6 +417,10 @@ class PickingAJob(Patched):
                     self.assertEqual(self.start(self.HENESYS, False, stage, job=job), ["garden"])
                     for town in (self.ELLINIA, self.PERION):               # (only the cab is left there)
                         self.assertEqual(self.start(town, False, stage, job=job), ["job", "garden"])
+
+    def test_dying_there_it_heals_up_and_goes_back_every_time(self):
+        self.assertEqual(self.start(self.GARDEN, False, stage=15, finished=14, job="mage", dies=2),
+                         ["died", "heal", "died", "heal", "garden"])
 
     def lith(self, job, beginner=True):
         """The end of Lith Harbor: the taxis taken."""

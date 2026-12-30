@@ -149,7 +149,7 @@ class LootLog:
     def _run(self):
         try:
             from capture import make_ocr
-            self._ocr = make_ocr()
+            self._ocr = make_ocr(threads=1)    # (no helper threads)
         except Exception as e:                 # OCR not available: loot just isn't counted
             self.ok = False
             self.log(f"[loot] pickup messages can't be read ({e})")

@@ -18,6 +18,17 @@ class Hunt(GameTest):
     def test_ends_when_time_is_up(self):
         self.assertIs(self.stage(self.game()).hunt(lambda: False, timeout=20), False)
 
+    def test_an_hour_is_not_the_end(self):
+        """12-28: it stopped after exactly 3600 s, among the monsters, and died there."""
+        asked = []
+
+        def until():
+            if not asked:
+                sim.CLOCK.t += 4000
+            asked.append(1)
+            return len(asked) > 3
+        self.assertIs(self.stage(self.game()).hunt(until), True)
+
     def test_another_map_restarts_the_stage(self):
         g, t = self.game(), sim.CLOCK.t
         g.nav.map_changed = lambda: sim.CLOCK.sleep(.01) or sim.CLOCK.t > t + 15

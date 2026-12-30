@@ -93,6 +93,8 @@ CC_GONE_SURE = 3.0    # s the map must stay free of other players to call off a 
 POT_MISSES = 3        # drinks in a row with HP not going up = out of potions
 POT_RETRY = 600       # s before trying potions again after they ran out
 POT_FLOOR = 0.30      # with potions, HP still below this: stop fighting and rest / escape
+MP_POT_TRY = 20       # s between tries of the MP potion key while resting for MP ("out of them" can be wrong)
+MP_POT_GIVES = 0.08   # ... it worked if MP jumps this much right after (the chair gives ~2% at a time)
 POT_EMERGENCY = 0.35  # resting and HP below this: drink anyway (the "out of potions" call can be wrong)
 HP_POTION_KEY = None  # e.g. "delete" if an HP potion is on that hotkey; then it drinks instead
 HP_POTION_AT = 0.50
@@ -543,6 +545,17 @@ class Hunter:
     def rest_picked(self, cur, spot):
         """About to walk from floor cur to rest on floor spot (Get to 21's StageBrain uses it)."""
 
+    _mp_try_at = 0.0
+
+    def mp_potion_works(self, mp):
+        """Resting for MP: press the potion key now and then. True if that filled MP up."""
+        if mp is None or mp >= MP_RESUME or not self.mp_potion_key or time.time() - self._mp_try_at < MP_POT_TRY:
+            return False
+        self.c.tap(self.mp_potion_key)
+        time.sleep(0.9)                                  # (the bar blinks for 0.7 s; sitting down takes longer still)
+        self._mp_try_at, self.mp = time.time(), mp_fraction(self.c.vision.frame())
+        return self.mp is not None and self.mp >= mp + MP_POT_GIVES
+
     def walk_to_rest(self, spot, on_tick):
         return self.explorer.travel(spot, on_tick=on_tick)
 
@@ -853,6 +866,13 @@ class Hunter:
                 print(f"  {what} not going up here ({start_hp:.0%} -> {gauge:.0%} in {REST_NO_GAIN}s)")
                 return "busy"
             self.hp, self.mp = hp, mp
+            fresh = getattr(self, "settings", None)      # (Get to 21: a potion key changed in the app)
+            if callable(fresh):
+                fresh()
+            if self.rest_for_mp and self.mp_potion_works(mp):
+                print(f"  the MP potion on '{self.mp_potion_key}' works (MP {self.mp:.0%}) - back to hunting")
+                self.rest_for_mp, self.mp_pots_out_until = False, 0.0
+                return "done"
             if (self.potion_key and hp is not None and 0 < hp < POT_EMERGENCY
                     and time.time() > self.potion_ready):
                 # resting with monsters still about and HP sliding: drink even if potions were
@@ -1524,16 +1544,18 @@ class Hunter:
         if n != getattr(self, "_drops_learned", -1):
             self._drops_learned = n
             dm.learn(list(self.loot.items))
-        self._drop_state = (frame, feet, time.time(), px, mm[0])
+        self._drop_state = (frame, feet, time.time(), px, mm[0], mm[1])
         r = dm.latest()
         if not r or not self.n.scale:
             return items
-        when, found, line_y, (px_then, mx_then) = r
+        when, found, line_y, (px_then, mx_then, my_then) = r
         out = list(items)
+        # (up or down since: a drop of the floor above isn't on this one. Heights are whole minimap px)
+        rise = (mm[1] - my_then) * self.n.scale if abs(mm[1] - my_then) >= 1.0 else 0.0
         for name, x, y, w, h, diff in found:
             # where it is on screen now: same map x, seen from where we stand now
             x = px + (mx_then + (x - px_then) / self.n.scale - mm[0]) * self.n.scale
-            y += feet - line_y
+            y += feet - line_y - rise
             if any(abs(it.x - x) < max(w, it.w) * 0.7 and abs(it.y - y) < max(h, it.h) * 0.7 for it in out):
                 continue
             out.append(Detection("item", int(x), int(y), int(w), int(h), 1.0 - diff / 255, ""))

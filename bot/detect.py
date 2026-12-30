@@ -4,12 +4,18 @@ Templates: templates/mobs/<mob>.png + <mob>_mask.png (white = sprite pixels),
 and templates/nametag.png (the player's name-tag text). Mobs are matched facing both ways.
 """
 import dataclasses
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 import cv2
 import numpy as np
+
+# The model's helper threads sleep 1 ms after each look (read when torch loads, further down). By default
+# they spin for 0.2 s, so with a look every 0.1 s all day: 7.2 cores for the model instead of 1.9, at the
+# same speed (12-30; 0 = asleep at once was slower: 42 ms a look instead of 29).
+os.environ.setdefault("KMP_BLOCKTIME", "1")
 
 TEMPLATES = Path(__file__).resolve().parents[1] / "templates"
 MOBS = TEMPLATES / "mobs"

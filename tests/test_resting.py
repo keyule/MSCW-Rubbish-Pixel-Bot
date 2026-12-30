@@ -71,6 +71,51 @@ class Resting(GameTest):
         self.assertGreaterEqual(self.mp(), hunt.MP_RESUME)
         self.assertEqual(self.said("trying another spot"), [])
 
+    def drinks(self, h, keys, works="f", gives=.4):
+        """The MP potion is on the key `works` in the game. -> the times it was pressed"""
+        real, drunk = h.c.tap, []
+
+        def tap(key, *a, **k):
+            if key == works:
+                drunk.append(sim.CLOCK.t)
+            real(key, *a, **k)
+        h.c.tap = tap
+        mp = self.mp
+        for m in (brain, hunt):
+            self.patch(m, "mp_fraction", lambda f=None: min(1.0, mp() + gives * len(drunk)))
+        return drunk
+
+    def test_an_mp_potion_that_works_ends_the_rest(self):
+        """12-28: it sat there for 10 minutes with 200 MP potions, once it thought they were out."""
+        g, h, _ = self.out_of_mp(rate=.002)
+        started, h.stage.mp_pot, h.mp_pots_out_until = sim.CLOCK.t, ("f", .1), sim.CLOCK.t + 600
+        drunk = self.drinks(h, g.keys)
+        h.rest(1.0, for_mp=True)
+        self.assertEqual(len(drunk), 1)
+        self.assertLess(sim.CLOCK.t - started, 60)
+        self.assertEqual(h.mp_pots_out_until, 0.0, "drinks again from now on")
+
+    def test_an_empty_potion_key_is_tried_only_now_and_then(self):
+        g, h, _ = self.out_of_mp(rate=.0025)
+        started, h.stage.mp_pot = sim.CLOCK.t, ("pagedown", .1)
+        h.rest(1.0, for_mp=True)
+        self.assertGreaterEqual(self.mp(), hunt.MP_RESUME)
+        self.assertEqual(self.said("works (MP"), [])
+        self.assertLessEqual(g.keys.count("pagedown"), (sim.CLOCK.t - started) / hunt.MP_POT_TRY + 2)
+
+    def test_another_potion_key_is_used_at_once(self):
+        g, h, _ = self.out_of_mp(rate=0.0)
+        pressed = []
+        h.potion_key, h.mp_potion_key, h.mp_potion_at = None, "pagedown", .35
+        for _ in range(60):
+            h.drink(1.0, .07, pressed.append)
+            sim.CLOCK.sleep(.1)
+        self.assertEqual(pressed, ["pagedown"] * brain.POT_MISSES)
+        self.assertTrue(self.said("another key in the game?"))
+        h.mp_potion_key = "f"
+        h.drink(1.0, .07, pressed.append)
+        self.assertEqual(pressed[-1], "f")
+
     def test_drinks_on_the_way_to_its_rest(self):
         """12-26: running straight there nothing looked at its HP; it arrived with 21%, 127 potions in its bag."""
         g, h, _ = self.out_of_mp()

@@ -480,7 +480,7 @@ def build(a):
     ex.log = lambda msg: print(msg)
     ex.graph, ex.spawn_on = G, wzmaps.spawn_floors(wz)
     none = lambda *x, **k: None
-    ex.world = types.SimpleNamespace(plats={}, dirty=False, fixed=True, _visits={}, edges={}, skip_until={},
+    ex.world = types.SimpleNamespace(FORGIVE=worldmap.WorldMap.FORGIVE, plats={}, dirty=False, fixed=True, _visits={}, edges={}, skip_until={},
                                      observe=none, save=none, record=none, failed_target=none)
     ex.target, ex.target_why, ex.sweep_to, ex.failed, ex.moves_to_target = None, "", None, {}, 0
     ex.started = CLOCK.t

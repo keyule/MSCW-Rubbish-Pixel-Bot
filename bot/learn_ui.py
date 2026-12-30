@@ -50,8 +50,8 @@ def load_model(name):
     with _model_lock:
         if _model["yolo"] is not None and _model["name"] == name:
             return _model["yolo"]
+        from hunt import pick_weights                   # (first: detect.py's setting for the model's threads)
         from ultralytics import YOLO
-        from hunt import pick_weights
         w = pick_weights(ROOT / "runs" / "detect" / "runs", None if name in (None, "auto") else name)
         if w is None:
             return None

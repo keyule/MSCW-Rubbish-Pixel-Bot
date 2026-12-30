@@ -187,7 +187,7 @@ class Ropes(GameTest):
         g.ex.rope_done, g.ex._hp, g.ex.world = lambda *a: False, lambda: 1.0, g.graph.world
 
         def drop_down():
-            b.floor, b.rope, b.x, b.y = None, rope, rope["x"], rope["rope_top"] + 0.4
+            b.floor, b.rope, b.x, b.y = None, rope, rope["x"], g.floor(40042).level_at(rope["x"]) + 0.4     # (as measured)
 
         n.drop_down, g.ex.world.record = drop_down, lambda *a, **k: None
         self.real_execute(g.ex, g.floor(30054), g.floor(40042), "drop", 133.7)

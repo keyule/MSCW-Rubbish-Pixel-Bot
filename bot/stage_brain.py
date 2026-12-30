@@ -253,12 +253,13 @@ class StageBrain(MapBrain):
             for m in self.d.monsters(frame) if not hunt.looks_like_loot(m))
 
     # ---- training ------------------------------------------------------------------------------------
-    def hunt(self, until, timeout=3600, check_every=5.0, mobs_only=None, on_round=None):
+    def hunt(self, until, timeout=None, check_every=5.0, mobs_only=None, on_round=None):
         """Hunt here in rounds: every floor monsters spawn on, nearest first, each cleared and
         walked end to end - everything met on the way fought too. until() is asked every
         check_every s, between fights. mobs_only: only the floors where these spawn (game-data
         names). on_round(self): after each round. True once until() says so, False on timeout,
-        Stop or a hunt that can't go on."""
+        Stop or a hunt that can't go on. No timeout unless given: a limit of an hour ended a hunt at
+        level 11 and left the character among the monsters with nobody drinking or reviving (12-28)."""
         r, ex, log = self.stage, self.explorer, self.stage.log
         floors = self.spawn_floors(mobs_only)
         if not floors:
@@ -274,7 +275,7 @@ class StageBrain(MapBrain):
         self._wanted = {n.lower().replace(" ", "_") for n in mobs_only or ()}
         self._went, ex.retry_failed = {}, bool(mobs_only)
         r.reader = self.g21.QuestReader()
-        end, ask, said = time.time() + timeout, 0.0, time.time()
+        end, ask, said = time.time() + (timeout or float("inf")), 0.0, time.time()
         gaps, was = [], None                          # s between looks while fighting, for the log
         self.begin()
         try:

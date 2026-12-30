@@ -87,6 +87,7 @@ map data. Wait until it says *Setup done*. (Run it again after a big game patch.
 2. Double-click **`start.bat`**. The *Mesos Watch* window opens.
 3. On the **Settings** page click each key and press the one the game uses: attack, pick up,
    jump, potions, buffs. On the **Character** page: your skill keys. Everything saves itself.
+   Each character has its own keys in the game: check that the potions are on these for a new one.
 4. Optional: on the **Training** page pick the maps, and how it goes round them (below).
 5. Press **Start**, or **F9** with the game in front. The same again stops it. **F10** walks to a
    safe spot first, then stops.

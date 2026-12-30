@@ -24,7 +24,8 @@ ICONS = ROOT / "templates" / "wz_items"
 MAX_DIFF = 25.0      # RMS colour difference (0-255) over the compared pixels to count as a match
 TOP_PART = 0.55      # share of the image (from its top) compared: grass hides the rest
 BAND = 40            # px above and below the drop line searched
-EVERY = 0.25          # s between searches (the result is reused in between)
+EVERY = 1.0           # s between searches (the result is reused in between). Each takes ~0.18 s of a core
+                      # with 33 pictures; the model looks for drops too, in every look
 _names = None
 
 
@@ -180,7 +181,7 @@ class DropMatcher:
                 print(f"[drops] search failed: {e}")
             self._stop.wait(max(0.02, EVERY - (time.time() - t)))
 
-    def latest(self, max_age=0.6):
+    def latest(self, max_age=EVERY + 0.5):
         """The last background result if its frame is recent: (when, drops, line_y, extra) or None."""
         r = getattr(self, "_result", None)
         if not r or len(r) < 4 or time.time() - r[0] > max_age:

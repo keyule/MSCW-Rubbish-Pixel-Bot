@@ -646,6 +646,7 @@ class Brain(hunt.Hunter):
         return "mp"
 
     _dry_since = None
+    _pot_keys = None              # the potion keys that "out of potions" was found with
 
     def drink(self, hp, mp, press=None):
         """HP / MP potions when a bar is under its mark, and noticing when they've run out
@@ -653,6 +654,10 @@ class Brain(hunt.Hunter):
         press = press or (lambda k: self.c.tap(k, after=0.0))
         with self._pot_lock:
             now = time.time()
+            if (self.potion_key, self.mp_potion_key) != self._pot_keys:      # (another key picked: try that at once)
+                self._pot_keys = (self.potion_key, self.mp_potion_key)
+                self.pots_out_until = self.mp_pots_out_until = 0.0
+                self._pot_miss, self._mp_pot_miss, self._pot_check, self._mp_pot_check = 0, 0, None, None
             pc = self._pot_check
             # (before the next one, 1.0 s on: at 1.2 s every new drink threw the check away, and it
             # went on drinking every second with nothing happening)
@@ -664,8 +669,8 @@ class Brain(hunt.Hunter):
                     self._pot_miss += 1
                 if self._pot_miss >= POT_MISSES:
                     self._pot_miss, self.pots_out_until = 0, now + POT_RETRY
-                    print(f"HP didn't go up after {POT_MISSES} potions in a row - out of potions? "
-                          f"Resting instead; trying potions again in {POT_RETRY // 60} min")
+                    print(f"HP didn't go up after pressing '{self.potion_key}' {POT_MISSES} times - out of potions, or are "
+                          f"they on another key in the game? Resting instead; trying again in {POT_RETRY // 60} min")
             if (hp is not None and 0 < hp < self.hp_potion_at and self.potion_key
                     and now >= self.pots_out_until and now > self.potion_ready):
                 press(self.potion_key)
@@ -677,8 +682,8 @@ class Brain(hunt.Hunter):
                 self._mp_pot_miss = 0 if mp > pc[1] + 0.02 else self._mp_pot_miss + 1
                 if self._mp_pot_miss >= POT_MISSES:
                     self._mp_pot_miss, self.mp_pots_out_until = 0, now + POT_RETRY
-                    print(f"MP didn't go up after {POT_MISSES} MP potions in a row - out of them? "
-                          f"Trying again in {POT_RETRY // 60} min")
+                    print(f"MP didn't go up after pressing '{self.mp_potion_key}' {POT_MISSES} times - out of MP potions, or "
+                          f"are they on another key in the game? Trying again in {POT_RETRY // 60} min, or while resting")
             if (mp is not None and mp < self.mp_potion_at and self.mp_potion_key
                     and now >= self.mp_pots_out_until and now > self.mp_potion_ready):
                 press(self.mp_potion_key)

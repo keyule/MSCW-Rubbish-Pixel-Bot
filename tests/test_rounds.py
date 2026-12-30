@@ -87,5 +87,44 @@ class Rounds(GameTest):
         self.assertNotIn(10339, self.ex.failed)
 
 
+class Drops(unittest.TestCase):
+    """What the background search for drops found, shown where the drop is now."""
+
+    def shown(self, moved=0.0, climbed=0.0, scale=16.0):
+        import types
+        import hunt
+        n = types.SimpleNamespace(layout=types.SimpleNamespace(key="m"), scale=scale)
+        found = ("then", [("mesos", 800, 420, 26, 24, 1.0)], 430, (700, 50.0, 40.0))
+        dm = types.SimpleNamespace(key="m", learn=lambda names: None, latest=lambda: found)
+        h = types.SimpleNamespace(n=n, drops=dm, loot=types.SimpleNamespace(items={}), stats={})
+        return [(d.x, d.y) for d in hunt.Hunter.matched_drops(h, [], None, 700, 430, (50.0 + moved, 40.0 - climbed))]
+
+    def test_it_stays_put_while_we_move(self):
+        self.assertEqual(self.shown(), [(800, 420)])
+        self.assertEqual(self.shown(moved=5), [(720, 420)])
+
+    def test_a_drop_of_the_floor_below_is_not_on_ours(self):
+        """(One search a second: a result is up to 1.2 s old, time enough to be on another floor.)"""
+        self.assertEqual(self.shown(climbed=8), [(800, 420 + 8 * 16)])
+        self.assertEqual(self.shown(climbed=.4), [(800, 420)], "the height reading flickers")
+
+    def test_a_result_lasts_until_the_next_one(self):
+        import inspect
+        import drop_match
+        age = inspect.signature(drop_match.DropMatcher.latest).parameters["max_age"].default
+        self.assertGreater(age, drop_match.EVERY + 0.3)
+
+    def test_the_model_helpers_sleep_between_looks(self):
+        import os
+        import subprocess
+        import sys
+        from pathlib import Path
+        bot = str(Path(__file__).resolve().parents[1] / "bot")
+        env = {k: v for k, v in os.environ.items() if k != "KMP_BLOCKTIME"}
+        code = f"import sys; sys.path.insert(0, {bot!r}); import hunt, os; print(os.environ.get('KMP_BLOCKTIME'), 'torch' in sys.modules)"
+        out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env).stdout
+        self.assertEqual(out.split()[-2:], ["1", "False"], "set before the model's library loads")
+
+
 if __name__ == "__main__":
     unittest.main()

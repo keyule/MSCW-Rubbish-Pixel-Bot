@@ -1023,12 +1023,14 @@ def check_dead(run, frame=None):
     while time.time() < end and ui_find(run.c.vision.frame(), "died", 0.8) is not None:
         time.sleep(0.5)
     time.sleep(3.0)                                   # the town loading in
+    run.revived = True                                # (_run heals up before walking back)
     raise Died()
 
 
 class Run:
     """What the stages share: the controller, the log, Stop, and (made when first needed) the
     player detector."""
+    revived = False                       # just revived in town: heal up there first
 
     def __init__(self, c, log, stop_event):
         self.c, self.log, self.stop = c, log, stop_event
@@ -1456,7 +1458,7 @@ DRINK_AT = 0.5      # with a potion key (--potion=KEY): drink below this much HP
 CHAIR_STAGE = 9     # Pio's crates: from here on the character has a chair
 
 
-def hunt_mobs(run, until, timeout=3600, mobs_only=None, on_round=None):
+def hunt_mobs(run, until, timeout=None, mobs_only=None, on_round=None):
     """Hunt the map we're on with the hunting loop, in rounds over the floors monsters spawn on,
     until until() is True (see StageBrain.hunt). Low HP: rests. Dies: raises Died."""
     from stage_brain import StageBrain
@@ -2157,7 +2159,7 @@ def mai_final(run, mid):
             hunter.change_channel(f"round {rounds[0]} of the Orange Mushroom floors done")
 
         if not done() and not hunt_mobs(run, until=done, mobs_only={"Orange Mushroom"},
-                                        on_round=next_channel, timeout=4 * 3600):
+                                        on_round=next_channel):
             log("[get21] the hunt stopped before level 10 / the field quests")
             return False
         if seen[0] >= STOP_LEVEL:
@@ -3317,8 +3319,16 @@ def _run(c, log, stop_event):
         if r.stopped():
             break
         if not mid:
-            log("[get21] can't tell which map this is - stopping")
+            log("[get21] can't tell which map this is - stopping. Is the minimap open in the game? Folded up to its "
+                "title bar it can't be read: press the + on it, then Start again")
             return False
+        if r.revived:
+            # (12-28: Henesys is on the last stage's own way, so it set off at 14% HP and crossed two
+            # maps of monsters with 10%)
+            r.revived = False
+            heal_in_town(r)
+            if r.stopped():
+                break
         last = load_progress()
         if last and load_finished() < last <= len(STAGES):
             # everything the stage had to do is noted and we're where it leads - by dying or

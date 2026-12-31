@@ -27,7 +27,8 @@ from ui.advanced import AdvancedPage
 from ui.config import (CC_OVERRIDE, PROFILES, apply_cc, apply_ignored, apply_range, find_profile, game_keys,
                        load_settings, only_skill, profile_names, profile_opts, use_class, use_profile)
 from ui.get21page import Get21Page
-from ui.home import HomePage
+from ui.home import HomePage, level_in, to_level
+from ui.keypad import Keypad
 from ui.person import CharacterPage
 from ui.settings import SettingsPage
 from ui.training import TrainingPage
@@ -35,7 +36,8 @@ from ui.training import TrainingPage
 import character                                    # (the bot's modules: config.py puts them on the path)
 import files
 import session
-from capture import exp_fraction, find_minimap, find_window, grab, hp_fraction, mp_fraction, uncovered, window_rect
+from expmeter import ExpMeter
+from capture import GameGone, exp_fraction, find_minimap, find_window, grab, hp_fraction, mp_fraction, uncovered, window_rect
 
 ROOT = Path(__file__).resolve().parent
 RUNS = ROOT / "runs/detect/runs"
@@ -124,6 +126,8 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         self.stop_event = threading.Event()
         self.state = "idle"             # training: idle / loading / running / stopping
         self.todo = queue.Queue()       # what threads want done in the window (later)
+        self.meter = ExpMeter()         # how fast the EXP bar fills, whoever plays
+        self.keypad = None              # the on-screen keys, while they're open
         self.who = {}                   # who is on screen: name, job, level, map, hp, mp, exp (watch_game)
         self.page = "Home"
         self.built = self.closing = False
@@ -139,6 +143,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         sys.stdout = sys.stderr = self.pipe      # (only now: an error before this shows in the console)
         self.register_hotkeys()
         self.root.protocol("WM_DELETE_WINDOW", self.on_close)
+        self.root.bind("<Enter>", lambda e: self.mind_front(), add="+")         # (before a click)
         self.root.after(100, self.poll_todo)
         self.root.after(200, self.poll)
         self.root.after(300, self.poll_view)
@@ -199,6 +204,12 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
             b.pack(fill="x", padx=8, pady=1)
             b.tip = t.Tip(b, page, only=lambda: self.narrow)
             self.nav[page] = b
+        t.clear_frame(bar, height=9).pack()
+        b = self.btn_keys = t.button(bar, "Click keys", self.toggle_keypad, "ghost", height=36, anchor="w",
+                                     image=t.icon("keys", 15, t.MIST), border_spacing=6)
+        b.pack(fill="x", padx=8, pady=1)
+        t.Tip(b, "Play with the mouse only: a small keyboard to click, on top of the game. It never takes the game's "
+                 "place in front. Not while the bot plays.")
         prof = self.side_profile = t.clear_frame(bar)
         prof.pack(side="bottom", fill="x", padx=10, pady=12)
         top = t.clear_frame(prof)
@@ -230,6 +241,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
         t.put(self.side_title, text="M" if narrow else "Mesos Watch")
         for page, b in self.nav.items():
             b.configure(text="" if narrow else page, anchor="center" if narrow else "w")
+        self.btn_keys.configure(text="" if narrow else "Click keys", anchor="center" if narrow else "w")
         if narrow:                                         # (profiles: from the "…" menu then)
             self.cb_named.pack_forget()
             self.side_caps.pack_forget()
@@ -265,8 +277,10 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
             bars.columnconfigure(i, weight=1, uniform="bars")
             self.bars[k] = t.Bar(bars, name, col, digits)
             self.bars[k].grid(row=0, column=i, sticky="ew", padx=(0 if i == 0 else 12, 0))
+        self.lbl_exp = t.label(b, "", 13, color=t.MIST, anchor="w", width=1)
+        self.lbl_exp.grid(row=2, column=0, columnspan=2, sticky="ew")
         foot = t.clear_frame(b)
-        foot.grid(row=2, column=0, columnspan=2, sticky="ew")
+        foot.grid(row=3, column=0, columnspan=2, sticky="ew")
         self.lbl_state = t.label(foot, "", 13, True)
         self.lbl_state.pack(side="left")
         self.lbl_plan = t.label(foot, "", 13, color=t.MIST, anchor="w", width=1)      # (never widens it)
@@ -307,6 +321,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
                 reader.look(f)
                 new = {"seen": True, "name": reader.name, "job": reader.job, "level": reader.level,
                        "hp": hp_fraction(f), "mp": mp_fraction(f), "exp": exp_fraction(f), "map": self.who.get("map")}
+                self.meter.add(new["name"], new["exp"], time.time())
                 mm = find_minimap(f)
                 if mm is not None and self.driving() is None:      # (else the bot itself says where it is)
                     x0, y0, x1, _y1 = mm
@@ -442,15 +457,40 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
     def rebuild_ui(self):
         """Every page shows the settings it was built with: build them all again for the
         profile now in use (only while idle)."""
-        log = self.log.get("1.0", "end-1c")
+        log, keys = self.log.get("1.0", "end-1c"), self.keypad is not None
+        if keys:
+            self.keypad.close()
         for w in self.root.winfo_children():
             w.destroy()
         self.build()
         self.log.insert("end", log)
         self.log.see("end")
         self.register_hotkeys()
+        if keys:
+            self.toggle_keypad()                 # (again, with this profile's keys)
 
     # ================================================================ window
+    def toggle_keypad(self):
+        """The on-screen keys (ui/keypad.py), with the keys of the settings as they are now."""
+        if self.keypad:
+            self.keypad.close()
+            return
+
+        def closed():
+            self.keypad = None
+            self.btn_keys.configure(fg_color="transparent", text_color=t.MIST, image=t.icon("keys", 15, t.MIST))
+        self.keypad = Keypad(self.root, self.s, busy=lambda: self.driving() not in (None, "learn"), on_close=closed)
+        self.btn_keys.configure(fg_color=t.RAISED, text_color=t.FG, image=t.icon("keys", 15, t.SPARK))
+
+    def mind_front(self):
+        """While the game is in front, clicks in this window leave it there: the bot plays on, and so do you."""
+        front = widgets.in_front()
+        if front:                                  # (none: it's changing just now)
+            try:
+                widgets.leave_front(self.root, front == find_window())
+            except GameGone:
+                widgets.leave_front(self.root, False)
+
     def apply_top(self):
         self.root.attributes("-topmost", bool(self.v_top.get()))
 
@@ -568,6 +608,8 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
 
     def on_close(self):
         self.closing = True
+        if self.keypad:
+            self.keypad.close()                  # (lets go of its keys)
         if self._save_job:
             self.save_settings()
         if self.driving():
@@ -582,6 +624,7 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
     # ================================================================ refreshing
     def poll(self):
         try:
+            self.mind_front()
             self.drain_log()
             self.forget_said()
             self.refresh_header()
@@ -631,6 +674,14 @@ class App(HomePage, TrainingPage, CharacterPage, Get21Page, SettingsPage, Advanc
               "MapleStory isn't open" if who else "Looking for MapleStory…")
         for k, b in self.bars.items():
             b.set(who.get(k))
+        if live is not None:
+            el = time.time() - h.started
+            rate, gained = h.exp_gained / el * 3600 if el > 60 else None, h.exp_gained       # (as on Home)
+        else:
+            rate, gained = self.meter.read()
+        left = to_level(rate, who.get("exp"))
+        t.put(self.lbl_exp, text="" if who.get("exp") is None else "Measuring EXP per hour…" if rate is None else "   ·   ".join(
+            [f"{rate * 100:.1f}% EXP / hour", f"Next level in {level_in(left)}", f"+{gained * 100:.1f}% so far"]))
 
         col, text = t.MIST, "Ready"
         if now == "train":

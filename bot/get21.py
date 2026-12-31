@@ -84,6 +84,18 @@ def stage_for(map_id, progress=None, finished=None):
     return mine[0]
 
 
+def no_way_back(mid, last):
+    """True if stage `last` can't be gone back to from here, only on to the next one: the portal out
+    of Todd's map and Shanks's ship go one way. (2027-01-01: a window over the game stopped stage 4 in
+    its last portal; on Snail Hunting Ground I "going back to finish it" found no way, for good.)"""
+    if not 1 <= last < len(STAGES):
+        return False
+    old, new = STAGES[last - 1]["maps"], STAGES[last]["maps"]
+    if not old or not new or mid in old or travel.plan(mid, old[0]):
+        return False
+    return mid in new or bool(travel.plan(mid, new[0]))
+
+
 def where():
     """(map id, map name) the character is on now - reads the screen, presses nothing."""
     try:
@@ -2365,7 +2377,9 @@ def _map_now():
 
 def _where_soon(run, wait=15.0):
     """where(), looking again for up to `wait` s: a loading screen (after a revive, say) shows neither
-    a minimap nor a title. (None, None) if it stays that way."""
+    a minimap nor a title. (None, None) if it stays that way. With another window over it: once that's gone."""
+    if travel._covered(getattr(run, "c", None)):
+        travel._wait_uncovered(run.c, run.stop, run.log)
     end = time.time() + wait
     while True:
         got = _map_now()
@@ -3338,6 +3352,12 @@ def _run(c, log, stop_event):
                 log(f"[get21] stage {last} is done: on {name}, where it leads")
                 save_progress(last, finished=True)
         last, fin, on = load_progress(), load_finished(), None
+        if last and fin < last and no_way_back(mid, last):
+            log(f"[get21] on {name}: no way back to stage {last} from here - taking it as done")
+            save_progress(last, finished=True)
+            fin = last
+            if mid not in STAGES[last]["maps"]:
+                on = STAGES[last]["maps"][0]
         use_job(load_job())                          # (picked while it runs: from the next stage on)
         lith, first = STAGES[JOB_STAGE - 1], STAGES[JOB_STAGE]
         if ((last == JOB_STAGE and fin >= last) or (last == JOB_STAGE + 1 and fin < last)) and mid not in first["maps"]:

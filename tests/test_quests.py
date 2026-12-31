@@ -4,6 +4,7 @@ import tempfile
 import time
 import types
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import numpy as np
@@ -472,6 +473,64 @@ class PickingAJob(Patched):
     def test_dying_on_the_way_to_the_garden(self):
         """Revived in a town with stage 15 started: back to the garden, whatever the job says."""
         self.assertEqual(self.start(self.ELLINIA, None, stage=15, finished=14), [f"walk to {self.GARDEN}", "garden"])
+
+
+class StartedAgain(Patched):
+    """Start pressed on some map with the last stage not finished: where it goes, and the stage it does."""
+    SNAILS = ("000000040", "000000041", "000000042")
+
+    def start(self, mid, stage, finished=None, job="mage"):
+        need_map(mid)
+        did, now = [], [mid]
+        at = {"stage": stage, "finished": stage - 1 if finished is None else finished}
+        self.addCleanup(get21.use_job, get21.load_job())
+        get21.use_job(job)
+        self.patch(get21, "load_job", lambda: job)
+
+        def walk(to, **k):
+            did.append(to)
+            now[0] = to
+            return True
+
+        def save(n, name=None, finished=False):
+            at.update({"stage": n, **({"finished": n} if finished else {})})
+        stages = [dict(s) for s in get21.STAGES]
+        for n, s in enumerate(stages, 1):
+            s["do"] = lambda r, mid, n=n: did.append(n)              # (None: not done, so _run ends there)
+        run = types.SimpleNamespace(stopped=lambda: len(did) > 4, det=None, fighter=None, revived=False)
+        c = types.SimpleNamespace(keys={}, vision=types.SimpleNamespace(frame=lambda: FRAME), release_all=lambda: None)
+        for name, value in (("Run", lambda *a: run), ("_install_explorer", lambda: None), ("set_character", lambda n: None),
+                            ("current_character", lambda: "A"), ("check_dead", lambda r: None), ("heal_in_town", lambda r: None),
+                            ("_where_soon", lambda r: (now[0], "a map")), ("save_progress", save),
+                            ("load_progress", lambda who=None: at["stage"]), ("load_finished", lambda who=None: at["finished"]),
+                            ("_is_beginner", lambda c: at["stage"] < 15), ("_steps", lambda n: set())):
+            self.patch(get21, name, value)
+        with mock.patch.object(get21, "STAGES", stages), \
+                mock.patch.object(get21.travel, "travel", walk), \
+                mock.patch.object(get21, "time", types.SimpleNamespace(time=lambda: 0.0, sleep=lambda s: None)), \
+                mock.patch.object(__import__("capture"), "read_character_name", lambda f: ("A",)):
+            get21._run(c, lambda *a: None, None)
+        return did
+
+    def test_past_a_portal_that_goes_one_way(self):
+        """2027-01-01: stopped in the portal out of Todd's map, it never got on to Sam."""
+        one, two, three = self.SNAILS
+        self.assertEqual(self.start(one, stage=4), [5])
+        self.assertEqual(self.start(two, stage=4), [one, 5])
+        self.assertEqual(self.start(three, stage=4), [one, 5])
+        self.assertEqual(self.start("010000000", stage=12), [13], "off Shanks's ship")
+
+    def test_where_there_is_a_way_back_it_goes_back(self):
+        self.assertEqual(self.start(SPLIT, stage=7), [self.SNAILS[2], 7])
+        self.assertEqual(self.start(SPLIT, stage=5), [self.SNAILS[0], 5])
+        self.assertEqual(self.start("000000060", stage=10)[-1], 10)
+
+    def test_never_stuck_on_the_route(self):
+        """Whatever stage was left unfinished, on every map from there to the next stage's end."""
+        for n, s in enumerate(get21.STAGES[:12], 1):
+            for mid in {*s["maps"], s["to"], *get21.STAGES[n]["maps"]}:
+                with self.subTest(stage=n, map=mid):
+                    self.assertIn(self.start(mid, stage=n)[-1:], ([n], [n + 1]))
 
 
 class WhichStage(unittest.TestCase):

@@ -107,6 +107,65 @@ def dark_title(win):
         pass
 
 
+_user32 = ctypes.WinDLL("user32")               # (our own: the argument types below are for these calls only)
+_Answer = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, ctypes.c_void_p, ctypes.c_uint, ctypes.c_size_t, ctypes.c_ssize_t)
+for _name, _back, _args in (("GetParent", ctypes.c_void_p, (ctypes.c_void_p,)), ("GetForegroundWindow", ctypes.c_void_p, ()),
+                            ("SetForegroundWindow", ctypes.c_int, (ctypes.c_void_p,)),
+                            ("GetWindowLongPtrW", ctypes.c_ssize_t, (ctypes.c_void_p, ctypes.c_int)),
+                            ("SetWindowLongPtrW", ctypes.c_ssize_t, (ctypes.c_void_p, ctypes.c_int, ctypes.c_ssize_t)),
+                            ("CallWindowProcW", ctypes.c_ssize_t, (ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint,
+                                                                   ctypes.c_size_t, ctypes.c_ssize_t))):
+    _f = getattr(_user32, _name)
+    _f.restype, _f.argtypes = _back, _args
+_quiet = {}                    # {window handle: [the function that answers for it, on?]} (kept: Windows calls it)
+MOUSEACTIVATE, TITLE_PRESSED, GONE, NOT_ME, INSIDE = 0x21, 0xa1, 0x82, 3, 1
+NOACTIVATE, TOOLWINDOW, APPWINDOW = 0x08000000, 0x80, 0x40000
+
+
+def handle(win):
+    """Windows' handle of a whole window."""
+    return _user32.GetParent(win.winfo_id()) or win.winfo_id()
+
+
+def in_front():
+    """The window in front: None for a moment while Windows changes it."""
+    return _user32.GetForegroundWindow()
+
+
+def leave_front(win, on=True):
+    """While `on`, a click into `win` leaves the window in front where it is: the keys go on to that one. (A click on
+    its title bar still brings it to the front.) It takes two things: the style, or Windows takes the front away from
+    the other window before it even asks; and "no" to that question, where Tk always says yes."""
+    hwnd = handle(win)
+    if hwnd not in _quiet:
+        before = _user32.GetWindowLongPtrW(hwnd, -4)
+        now = _quiet[hwnd] = [None, on]
+
+        def answer(h, msg, w, more):                           # (no Tk calls in here: Tk may be in the middle of one)
+            if now[1] and msg == MOUSEACTIVATE and more & 0xffff == INSIDE:
+                return NOT_ME
+            if now[1] and msg == TITLE_PRESSED:
+                _user32.SetForegroundWindow(h)
+            elif msg == GONE:
+                _quiet.pop(h, None)                            # (its handle may be used again)
+            return _user32.CallWindowProcW(before, h, msg, w, more)
+        now[0] = _Answer(answer)
+        _user32.SetWindowLongPtrW(hwnd, -4, ctypes.cast(now[0], ctypes.c_void_p).value)
+    _quiet[hwnd][1] = on
+    style = _user32.GetWindowLongPtrW(hwnd, -20)
+    want = style | NOACTIVATE if on else style & ~NOACTIVATE
+    if not style & TOOLWINDOW:
+        want |= APPWINDOW                                      # (or the style takes it off the taskbar)
+    if want != style:
+        _user32.SetWindowLongPtrW(hwnd, -20, want)
+
+
+def take_keys(w):
+    """`w` is about to be typed into: its window has to be the one in front after all."""
+    if w.winfo_viewable() and in_front() != handle(w.winfo_toplevel()):
+        w.focus_force()
+
+
 class Window(tk.Tk):
     """Stays hidden until mainloop(), so it comes up finished."""
 
@@ -116,6 +175,8 @@ class Window(tk.Tk):
         self.fill = fg_color
         self.configure(bg=fg_color)
         dark_title(self)
+        for kind in ("Entry", "TEntry", "TCombobox", "Text"):
+            self.bind_class(kind, "<Button-1>", lambda e: take_keys(e.widget), add="+")
 
     def mainloop(self, n=0):
         self.deiconify()
@@ -152,7 +213,7 @@ def ask(root, title, text, button, colours):
     win.deiconify()
     win.attributes("-topmost", True)
     win.grab_set()
-    e.focus_set()
+    e.focus_force()
     root.wait_window(win)
     return got[0] if got else None
 

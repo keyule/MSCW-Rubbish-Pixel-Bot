@@ -28,6 +28,7 @@ REVIEW = ROOT / "dataset_raw" / "review"
 DATA = ROOT / "dataset"
 YAML = DATA / "maple.yaml"
 CONF = 0.35
+CONF_KNOWN = 0.15             # ... on a picture whose monsters are known: a box too many is quicker to delete
 COLOURS = ["#ff5c5c", "#3ddc84", "#5cb8ff", "#c08cff", "#ff8a3d", "#ffa94d", "#3fe0ff", "#ffd43b",
            "#ff4fd8", "#9cff57", "#ff9eb5", "#b0a0ff", "#ffe08a", "#7fffd4"]
 SEL = "#ffffff"
@@ -57,6 +58,12 @@ def load_model(name):
             return None
         _model.update(name=name, yolo=YOLO(str(w)))
         return _model["yolo"]
+
+
+def monsters_in(f, classes):
+    """The monsters a picture was taken for, from its name (pig+ribbon_pig_1798662521968.png), or []."""
+    names = f.stem.rpartition("_")[0].split("+")
+    return names if all(n in classes for n in names) else []
 
 
 class Queue:
@@ -162,6 +169,9 @@ class LearnPanel:
             self.q.mark(f, "skipped")
             return self.next_frame()
         self.img = cv2.cvtColor(im, cv2.COLOR_BGR2RGB)
+        only = monsters_in(f, self.classes)
+        if only and self.v_cls.get() not in only:
+            self.v_cls.set(only[0])
         self._photo_src = None
         self.redraw("loading the model's boxes...")
         self.waiting = True
@@ -185,10 +195,12 @@ class LearnPanel:
         try:
             m = load_model(self.model_name())
             if m is not None:
-                res = m.predict(img[..., ::-1], imgsz=960, conf=CONF, device="cpu", verbose=False)[0]
+                only = monsters_in(f, self.classes)
+                res = m.predict(img[..., ::-1], imgsz=960, conf=CONF_KNOWN if only else CONF, device="cpu",
+                                agnostic_nms=bool(only), verbose=False)[0]
                 for (x0, y0, x1, y1), c in zip(res.boxes.xyxy.tolist(), res.boxes.cls.tolist()):
                     name = m.names[int(c)]
-                    if name in self.classes:
+                    if name in self.classes and (not only or name in only + ["player", "item"]):
                         out.append([self.classes.index(name), x0, y0, x1, y1])
         except Exception as e:
             print(f"[learn] couldn't run the model: {e}")

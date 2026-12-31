@@ -145,7 +145,7 @@ class FixDetections(unittest.TestCase):
         p.frame = types.SimpleNamespace(after=lambda ms, f, *a: p.later.append((f, a)))
         p.redraw = lambda msg=None: p.shown.append(msg)
         p.refresh_count = lambda: None
-        p.classes, p.v_cls = ["player", "slime"], types.SimpleNamespace(set=lambda v: None)
+        p.classes, p.v_cls = ["player", "slime"], types.SimpleNamespace(set=lambda v: None, get=lambda: "slime")
         p.q = types.SimpleNamespace(pending=lambda: [Path(f"{i}.png") for i in (1, 2, 3) if f"{i}.png" not in dict(p.marked)],
                                     mark=lambda f, how: p.marked.append((f.name, how)), n_saved=lambda: 0)
         p.f, p.img, p.boxes, p.history, p.waiting, p._found = None, None, [], [], False, {}
@@ -186,6 +186,21 @@ class FixDetections(unittest.TestCase):
         p.correct()
         self.assertEqual(p.marked, [("1.png", "saved:train")])
         self.assertEqual((learn_ui.DATA / "labels" / "train" / "review_1.txt").read_text().split()[0], "0")
+
+    def test_pictures_of_known_monsters(self):
+        """Weak guesses too, but only of the monsters in the picture's name (and players, drops)."""
+        p = self.page()
+        p.classes = ["player", "item", "pig", "ribbon_pig", "wooden_mask"]
+        asked, box = [], lambda n: sim.np.array(n, float)
+        found = types.SimpleNamespace(boxes=types.SimpleNamespace(xyxy=box([[1, 1, 9, 9]] * 3), cls=box([0, 3, 4])))
+        model = types.SimpleNamespace(names=dict(enumerate(p.classes)),
+                                      predict=lambda im, **k: asked.append(k["conf"]) or [found])
+        self.addCleanup(setattr, learn_ui, "load_model", learn_ui.load_model)
+        learn_ui.load_model, p.model_name = lambda name: model, lambda: "auto"
+        for name, conf, want in (("pig+ribbon_pig_1", learn_ui.CONF_KNOWN, [0, 3]), ("missed_1", learn_ui.CONF, [0, 3, 4]),
+                                 ("misread_pig_1", learn_ui.CONF, [0, 3, 4]), ("179866", learn_ui.CONF, [0, 3, 4])):
+            learn_ui.LearnPanel._predict(p, Path(name + ".png"), p.img)
+            self.assertEqual((asked[-1], [b[0] for b in p._found[Path(name + ".png")]]), (conf, want), name)
 
     def test_no_model_no_waiting(self):
         p = self.page()

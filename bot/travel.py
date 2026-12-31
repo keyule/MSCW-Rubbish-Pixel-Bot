@@ -462,6 +462,32 @@ def _wait_focus(c, stop_event, log):
     return False
 
 
+def _covered(c):
+    """Another window lies over the game's minimap or status bar."""
+    from capture import uncovered
+    hwnd = getattr(getattr(c, "vision", None), "hwnd", None)
+    return bool(hwnd) and not uncovered(hwnd)
+
+
+def _wait_uncovered(c, stop_event, log):
+    """A window over the minimap (it read the map's name off that window, and gave the trip up):
+    let go of the keys and wait till it's gone. False if it stays, or on Stop."""
+    if not _covered(c):
+        return True
+    c.release_all()
+    log(f"  another window covers the game's minimap or status bar - waiting up to {FOCUS_WAIT // 60} min for it to go")
+    end = time.time() + FOCUS_WAIT
+    while time.time() < end:
+        if stop_event is not None and stop_event.is_set():
+            return False
+        if not _covered(c):
+            time.sleep(0.5)
+            log("  the game is in full view again - carrying on")
+            return True
+        time.sleep(0.25)
+    return False
+
+
 _fighter = None
 
 
@@ -517,6 +543,8 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         # find the minimap afresh on each map: the box from the last one is kept while a dot
         # shows inside it - after dying on A Split Road (239x68) Southperry's bigger minimap
         # had one there, so it read as an unknown 239x68 map and the trip back never started
+        if not _wait_uncovered(c, stop_event, log):
+            return False
         if hasattr(c, "vision"):
             c.vision.minimap = None
         try:
@@ -527,14 +555,18 @@ def _travel(dest, c=None, log=print, max_hops=30, stop_event=None, on_map=None, 
         # the title and minimap may still be fading in (after a portal, or reviving in town:
         # Southperry's minimap read as 239x68 for a moment and the trip back gave up at once).
         # Look again a few times over ~5 s
+        hidden = _covered(c)
         for wait in (1.0, 1.5, 2.5):
             if n.wz:
                 break
+            hidden = hidden or _covered(c)
             time.sleep(wait)
             try:
                 n = navigator(c)
             except NoMinimap:
                 break
+        if not n.wz and (hidden or _covered(c)):
+            continue                                 # (it looked at the window over it: once more)
         if not n.wz:
             log("[travel] can't tell which map this is from the game data - stopping")
             return False

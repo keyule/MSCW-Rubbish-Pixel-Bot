@@ -122,6 +122,11 @@ playing the character. Below it, one page at a time:
 | Get to 21 | take a new character through the beginner maps - see below. |
 | Settings | keys, potions, buffs, when to stop (minutes or level), channel changes, hotkeys. |
 | Advanced | **Learned map**: the map as the bot understands it, click floors and ropes to correct it. **Fix detections**: frames the detector got wrong; these become training data. **Tools**: learn while you play, record a minute, detector model. |
+| Click keys | not a page: a small window of keys to click, to play with the mouse only. Walking, jumps, dropping down and jumping onto ropes are one button each. Hold a button to hold its keys, right-click to lock one down. **Keyboard** adds a whole keyboard for typing. |
+
+The top of the window always shows who is playing, HP, MP and EXP, and how fast the EXP goes up, also while you play
+yourself. While the game is in front, clicks in the window leave it there: only its title bar, text fields, key fields
+and drop-down lists take the keyboard.
 
 Changes save themselves after a moment (the bottom line says so, or what's wrong with them) and
 reach a running bot too. Only a changed list of maps waits for the next Start.
@@ -274,7 +279,7 @@ or `python training/train.py`.
 | file | what it does |
 |---|---|
 | `../app.py` | the Mesos Watch window: header, sidebar, profiles, hotkeys, starts the training. `python app.py --minutes=N` runs without a window. |
-| `../ui/` | its pages: `home.py`, `training.py`, `person.py` (Character), `get21page.py`, `settings.py`, `advanced.py`; `theme.py` (colours and building blocks) on `widgets.py` (buttons, switches, sliders..., drawn with Tkinter, which comes with Python); `config.py` (settings.json, profiles, and handing them to the bot). |
+| `../ui/` | its pages: `home.py`, `training.py`, `person.py` (Character), `get21page.py`, `settings.py`, `advanced.py`; `keypad.py` (the click keys' window); `theme.py` (colours and building blocks) on `widgets.py` (buttons, switches, sliders..., drawn with Tkinter, which comes with Python); `config.py` (settings.json, profiles, and handing them to the bot). |
 | `session.py` | one training session: the maps of the plan in turn, how long on each, the trips between them. |
 | `brain.py` | the hunting loop: look, decide (fight / loot / move on), act. |
 | `hunt.py` | what the loop stands on (`Hunter`): telling real monsters from misreadings, kill counting, buffs, resting, channel changes, unsticking. |
@@ -292,6 +297,8 @@ or `python training/train.py`.
 | `minimapview.py`, `screenpos.py`, `screenfloor.py` | where we are, more exactly than the minimap dot: scrolling minimaps, the position from the scenery, the floor from the ledges on screen. |
 | `detect.py` | the YOLO detector and its filters. |
 | `dmg_numbers.py`, `drop_match.py`, `ropes.py` | things found by their exact game picture: damage numbers, drops, ropes. |
+| `expmeter.py` | how fast the EXP bar fills, whoever plays (the line under the bars). |
+| `keypad.py` | what the click keys press: held keys, and the moves (drop, running jump, rope) as combos. |
 | `loot.py` | OCR of the chat: EXP messages (kills) and loot. |
 | `wzmaps.py`, `wzread.py` | reads map layouts, ropes, portals and spawns from the game's WZ files into `layouts/wz/`. |
 | `wz_sprites.py`, `wz_items.py`, `weapon_reach.py` | the same for monster pictures, item pictures and how far each weapon hits. |
@@ -367,7 +374,7 @@ maps or monsters it needs more training. You need the game's `Data` folder (step
    (`python training/label_tool.py` is the older full labelling tool.)
 3. **Monster pictures from the game** - `python bot/wz_sprites.py` cuts every monster's animation
    frames out of the game data; `training/build_dataset*.py` paste them onto real frames to make more
-   training data (`build_dataset12.py` is the latest and shows how).
+   training data (`build_dataset13.py` is the latest and shows how).
 4. **Train** - `python training/train.py 60 --from runs/detect/runs/maple13a/weights/best.pt --data <dataset yaml> --name maple14`
    (CPU works but takes hours; with an AMD/NVIDIA GPU use a GPU build of PyTorch and add
    `--device 0`). Scripts that train must keep the `if __name__ == "__main__":` guard on Windows.

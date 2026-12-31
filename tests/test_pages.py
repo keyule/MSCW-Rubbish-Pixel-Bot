@@ -3,6 +3,7 @@ import threading
 import time
 import types
 import unittest
+from unittest import mock
 
 from window import Path, Window, app, character
 
@@ -145,6 +146,31 @@ class Pages(Window):
                     self.assertIsNone(a.driving())
                     self.assertEqual((len(runs), a.btn_start.cget("text")), (1, "Start"))
                     self.assertNotIn("Stop", button.cget("text"))
+
+    def test_the_click_keys_open_and_close(self):
+        with mock.patch.object(app, "Keypad", side_effect=lambda root, s, busy, on_close: types.SimpleNamespace(close=on_close)):
+            self.app.btn_keys.invoke()
+            self.assertIsNotNone(self.app.keypad)
+            self.assertNotEqual(self.app.btn_keys.cget("fg_color"), "transparent")
+            self.app.btn_keys.invoke()
+        self.assertEqual((self.app.keypad, self.app.btn_keys.cget("fg_color")), (None, "transparent"))
+
+    def test_the_exp_line(self):
+        for i in range(5):
+            self.app.meter.add("A", 0.10 + 0.01 * i, 1000 + 30 * i)
+        self.app.who = {"seen": True, "name": "A", "exp": 0.14}
+        self.app.refresh_header()
+        self.assertEqual(self.app.lbl_exp.cget("text"), "120.0% EXP / hour   ·   Next level in 42m   ·   +4.0% so far")
+        self.app.who = {}
+        self.app.refresh_header()
+        self.assertEqual(self.app.lbl_exp.cget("text"), "")
+
+    def test_clicks_leave_only_the_game_in_front(self):
+        for front, on in ((5, True), (6, False), (None, None)):
+            with mock.patch.object(app.widgets, "in_front", return_value=front), mock.patch.object(app, "find_window", return_value=5), \
+                    mock.patch.object(app.widgets, "leave_front") as leave:
+                self.app.mind_front()
+                self.assertEqual([c.args[1] for c in leave.call_args_list], [] if on is None else [on])
 
     def test_picking_the_first_job(self):
         a, g = self.app, self.app.g21

@@ -26,6 +26,15 @@ def short_num(n):
     return f"{n / 1e6:.1f}M" if n >= 1e6 else f"{n / 1e3:.1f}k" if n >= 1e4 else f"{n:,}"
 
 
+def to_level(rate, exp):
+    """s to the next level at `rate` bars an hour, or None."""
+    return (1 - exp) / rate * 3600 if rate and exp is not None else None
+
+
+def level_in(left):
+    return "–" if left is None else short_time(left) if left < 172800 else "days"
+
+
 class HomePage:
     def build_home(self, f):
         f.columnconfigure(0, weight=1)
@@ -105,9 +114,8 @@ class HomePage:
         hours = el / 3600
         rate = h.exp_gained / hours if el > 60 else None
         k, L = h.stats, h.loot
-        left = (1 - h.exp) / rate * 3600 if rate and h.exp is not None else None
         t.put(self.stat["exp_h"], text=f"{rate * 100:.1f}%" if rate is not None else "…")
-        t.put(self.stat["to_level"], text="–" if left is None else short_time(left) if left < 172800 else "days")
+        t.put(self.stat["to_level"], text=level_in(to_level(rate, h.exp)))
         t.put(self.stat["kills_h"], text=f"{k['kills'] / hours:.0f}" if el > 60 else "…")
         t.put(self.stat["mesos"], text=short_num(L.mesos) if L.ok else "–")
         n = lambda v, one: f"{v} {one}{'' if v == 1 else 's'}"

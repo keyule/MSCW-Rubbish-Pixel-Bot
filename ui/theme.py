@@ -69,7 +69,7 @@ def ttk_style(root):
 # ---- icons (Windows' own icon font) --------------------------------------------------------------
 ICONS = {"home": "\ue80f", "train": "\ue707", "person": "\ue77b", "flag": "\ue7c1", "gear": "\ue713",
          "tools": "\ue90f", "up": "\ue70e", "down": "\ue70d", "remove": "\ue711", "add": "\ue710",
-         "more": "\ue712", "pin": "\ue819", "search": "\ue721"}
+         "more": "\ue712", "pin": "\ue819", "search": "\ue721", "keys": "\ue765"}
 
 
 @functools.cache
@@ -304,6 +304,7 @@ class KeyButton(widgets.Frame):
     def listen(self):
         self.waiting = True
         self.b.focus_set()
+        widgets.take_keys(self.b)
         self.show()
 
     def done(self):

@@ -93,6 +93,24 @@ class Trips(GameTest):
         self.assertIs(get21.recover(run, .3), False)
 
 
+class CoveredGame(GameTest):
+    """Another window over the minimap (2027-01-01: it read the map's name off a chat window)."""
+
+    def test_waits_till_it_is_gone(self):
+        import capture
+        now, said, let_go = [0.0], [], []
+        c = types.SimpleNamespace(vision=types.SimpleNamespace(hwnd=1), release_all=lambda: let_go.append(1))
+        self.patch(travel, "time", types.SimpleNamespace(time=lambda: now[0], sleep=lambda s: now.__setitem__(0, now[0] + s)))
+        self.patch(capture, "uncovered", lambda hwnd: now[0] > 9)
+        self.assertTrue(travel._wait_uncovered(c, None, said.append))
+        self.assertEqual((len(let_go), len(said)), (1, 2))
+        self.assertTrue(travel._wait_uncovered(c, None, said.append))
+        self.assertEqual(len(said), 2, "in full view: nothing to say")
+        capture.uncovered = lambda hwnd: False
+        self.assertFalse(travel._wait_uncovered(c, None, said.append))
+        self.assertGreater(now[0], travel.FOCUS_WAIT)
+
+
 class Notes(GameTest):
     """logs/get21_steps.json: which parts of a stage this character has done."""
 
